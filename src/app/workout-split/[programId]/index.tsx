@@ -1,0 +1,617 @@
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import * as SecureStore from "expo-secure-store";
+import { useCallback, useRef, useState } from "react";
+import DraggableFlatList, {
+  type RenderItemParams
+} from "react-native-draggable-flatlist";
+
+import {
+  ActivityIndicator,
+  Alert, StyleSheet,
+  Text,
+  TouchableOpacity,
+  View
+} from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+
+import { API_URL } from "../../../constants/api";
+import {
+  assignPrimarySessions,
+  createDefaultSplit,
+  hasAdjacentPrimaryDays,
+  hasValidPrimarySessions,
+  normalizeWorkoutDay,
+  WEEKDAYS,
+  WorkoutDay
+} from "../../../utils/workoutSplit";
+
+export default function WorkoutSplitOverview() {
+  type DraggableWorkoutDay = WorkoutDay & {
+    dragId: string;
+  };
+
+  const { programId } = useLocalSearchParams<{ programId: string }>();
+
+  const [lift, setLift] = useState("");
+  const [days, setDays] = useState<DraggableWorkoutDay[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  // Keep track of the latest saved schedule and active save requests.
+  const savedDaysRef = useRef<DraggableWorkoutDay[]>([]);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingSavesRef = useRef(0);
+
+  // Reload the workout split whenever this screen comes into focus.
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+
+      async function loadWorkoutSplit() {
+        if (!programId) {
+          Alert.alert("Error", "Program ID is missing.");
+          return;
+        }
+
+        try {
+          setLoading(true);
+
+          const token = await SecureStore.getItemAsync("access_token");
+
+          // Get the program to determine its primary lift.
+          const programResponse = await fetch(
+            `${API_URL}/programs/${programId}`,
+            {
+              headers: {
+                Authorization: `Bearer ${token}`,
+              },
+            }
+          );
+
+          if (!programResponse.ok) {
+            throw new Error("Unable to load program.");
+          }
+
+          const program = await programResponse.json();
+
+          // Load the saved weekly workout split.
+          const splitResponse = await fetch(
+            `${API_URL}/programs/${programId}/workout-split`,
+            {
+              headers: {
+                Authorization: `Bearer ${token}`,
+              },
+            }
+          );
+
+          if (!splitResponse.ok) {
+            throw new Error("Unable to load workout split.");
+          }
+
+          const savedDays: WorkoutDay[] = await splitResponse.json();
+
+          if (active) {
+            setLift(program.lift);
+
+            // Use the saved split, or generate a default for new programs.
+            const workoutDays =
+              savedDays.length === 7
+                ? savedDays
+                : createDefaultSplit(program.lift);
+
+            // Prepare the schedule with stable drag IDs.
+            const loadedDays = workoutDays.map((day, index) => ({
+              ...normalizeWorkoutDay(day, program.lift),
+              dragId: `workout-${index}`,
+            }));
+
+            setDays(loadedDays);
+
+            // Keep a copy for restoring the schedule if saving fails.
+            savedDaysRef.current = loadedDays;
+          }
+        } catch (error) {
+          if (active) {
+            Alert.alert(
+              "Error",
+              error instanceof Error
+                ? error.message
+                : "Unable to load workout split."
+            );
+          }
+        } finally {
+          if (active) {
+            setLoading(false);
+          }
+        }
+      }
+
+      loadWorkoutSplit();
+
+      return () => {
+        active = false;
+      };
+    }, [programId])
+  );
+
+  // Open the separate editing screen for the selected weekday.
+  function handleEditDay(dayOfWeek: number) {
+    // Wait until the latest schedule has been saved.
+    if (pendingSavesRef.current > 0) {
+      Alert.alert(
+        "Saving Schedule",
+        "Please wait for your schedule to finish saving."
+      );
+      return;
+    }
+
+    router.push({
+      pathname: "/workout-split/[programId]/day/[day]",
+      params: {
+        programId,
+        day: String(dayOfWeek),
+      },
+    });
+  }
+
+
+  // Save the weekly schedule without navigating away.
+  async function autoSaveSplit(updatedDays: DraggableWorkoutDay[]) {
+    if (!hasValidPrimarySessions(updatedDays)) {
+      throw new Error("The schedule must contain primary sessions A, B, and C.");
+    }
+
+    const token = await SecureStore.getItemAsync("access_token");
+
+    // Remove frontend-only drag IDs before sending to FastAPI.
+    const cleanedDays = updatedDays.map((day) => ({
+      day_of_week: day.day_of_week,
+      workout_name: day.workout_name,
+      muscle_groups: day.muscle_groups,
+      primary_session: day.primary_session,
+    }));
+
+    const response = await fetch(
+      `${API_URL}/programs/${programId}/workout-split`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ days: cleanedDays }),
+      }
+    );
+
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+
+      throw new Error(
+        typeof data.detail === "string"
+          ? data.detail
+          : "Unable to save workout split."
+      );
+    }
+  }
+
+
+
+
+  // Rearrange workouts, update weekdays, and automatically save.
+  function handleReorder(reorderedDays: DraggableWorkoutDay[]) {
+    // Assign each workout its new weekday.
+    const updatedDays = reorderedDays.map((day, index) => ({
+      ...day,
+      day_of_week: index,
+    }));
+
+    // Automatically reassign A, B, and C in weekday order.
+    const assignedDays = assignPrimarySessions(updatedDays, lift);
+
+    // Preserve each workout's stable drag ID.
+    const newDays = assignedDays.map((day, index) => ({
+      ...day,
+      dragId: updatedDays[index].dragId,
+    }));
+
+    // Immediately update the screen.
+    setDays(newDays);
+
+    // Queue saves so multiple drags cannot save out of order.
+    pendingSavesRef.current += 1;
+    setSaving(true);
+
+    const saveOperation = saveQueueRef.current
+      .catch(() => {
+        // Allow subsequent saves even if an earlier request failed.
+      })
+      .then(async () => {
+        await autoSaveSplit(newDays);
+        savedDaysRef.current = newDays;
+      })
+      .catch((error) => {
+        // Only restore the previous schedule if this is the latest save.
+        if (pendingSavesRef.current === 1) {
+          setDays(savedDaysRef.current);
+        }
+
+        Alert.alert(
+          "Unable to Save Schedule",
+          error instanceof Error
+            ? error.message
+            : "Your schedule could not be saved."
+        );
+      })
+      .finally(() => {
+        pendingSavesRef.current -= 1;
+
+        if (pendingSavesRef.current === 0) {
+          setSaving(false);
+        }
+      });
+
+    saveQueueRef.current = saveOperation;
+  }
+
+
+
+  // Save the complete weekly schedule.
+  async function handleSaveSplit() {
+    if (!hasValidPrimarySessions(days)) {
+      Alert.alert(
+        "Incomplete Workout Split",
+        "You must have exactly one primary session A, B, and C."
+      );
+      return;
+    }
+
+    try {
+      setSaving(true);
+
+      const token = await SecureStore.getItemAsync("access_token");
+
+      // Automatically assign primary sessions before saving.
+      const assignedDays = assignPrimarySessions(days, lift);
+
+      // Remove frontend-only drag IDs.
+      const cleanedDays = assignedDays.map((day) => ({
+        day_of_week: day.day_of_week,
+        workout_name: day.workout_name,
+        muscle_groups: day.muscle_groups,
+        primary_session: day.primary_session,
+      }));
+
+      const response = await fetch(
+        `${API_URL}/programs/${programId}/workout-split`,
+        {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            days: cleanedDays,
+          }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          typeof data.detail === "string"
+            ? data.detail
+            : "Unable to save workout split."
+        );
+      }
+
+      Alert.alert("Success", "Your weekly workout split has been saved.", [
+        {
+          text: "View Program",
+          onPress: () =>
+            router.replace({
+              pathname: "/program/[id]",
+              params: { id: programId },
+            }),
+        },
+      ]);
+    } catch (error) {
+      Alert.alert(
+        "Error",
+        error instanceof Error
+          ? error.message
+          : "Unable to save workout split."
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#3478f6" />
+      </View>
+    );
+  }
+
+  
+return (
+  <GestureHandlerRootView style={styles.container}>
+    
+    
+    <DraggableFlatList<DraggableWorkoutDay>
+      data={days}
+      keyExtractor={(item: DraggableWorkoutDay) => item.dragId}
+      activationDistance={12}
+      onDragEnd={({ data }: { data: DraggableWorkoutDay[] }) =>
+        handleReorder(data)
+      }
+      contentContainerStyle={styles.contentContainer}
+      ListHeaderComponent={
+        <>
+          <TouchableOpacity onPress={() => router.back()}>
+            <Text style={styles.backText}>‹ Back</Text>
+          </TouchableOpacity>
+
+
+
+          <Text style={styles.title}>Weekly Workout Split</Text>
+
+          <Text style={styles.subtitle}>
+            {lift} Progression
+          </Text>
+
+          <Text style={styles.description}>
+            Tap a workout to customize it, or press and hold the
+            handle to rearrange your weekly schedule.
+            Changes are saved automatically.
+          </Text>
+
+          <View style={styles.summaryCard}>
+            <Text style={styles.summaryLabel}>
+              Primary Lift Sessions
+            </Text>
+
+            <Text style={styles.summaryValue}>
+              {days.filter(
+                (day) => day.primary_session !== null
+              ).length} / 3
+            </Text>
+          </View>
+
+          <Text style={styles.sectionTitle}>
+            Your Weekly Schedule
+          </Text>
+        </>
+      }
+      renderItem={({
+        item,
+        drag,
+        isActive,
+      }: RenderItemParams<DraggableWorkoutDay>) => (
+        <View
+          style={[
+            styles.dayCard,
+            isActive && styles.draggingCard,
+          ]}
+        >
+          <TouchableOpacity
+            style={styles.dayInfo}
+            onPress={() => handleEditDay(item.day_of_week)}
+            disabled={isActive}
+          >
+            <Text style={styles.dayName}>
+              {WEEKDAYS[item.day_of_week]}
+            </Text>
+
+            <Text style={styles.workoutName}>
+              {item.workout_name}
+            </Text>
+
+            {item.primary_session !== null && (
+              <Text style={styles.primaryLabel}>
+                Primary Session {item.primary_session}
+              </Text>
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.dragHandle}
+            onLongPress={drag}
+            delayLongPress={150}
+            disabled={isActive}
+          >
+            <Text style={styles.dragIcon}>☰</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+      ListFooterComponent={
+        <>
+          {hasAdjacentPrimaryDays(days) && (
+            <View style={styles.warningCard}>
+              <Text style={styles.warningText}>
+                Recovery Warning: Two primary lift sessions are
+                scheduled on consecutive days. Consider allowing
+                at least one day between them.
+              </Text>
+            </View>
+          )}
+
+          <View style={styles.saveStatusContainer}>
+            {saving ? (
+              <>
+                <ActivityIndicator size="small" color="#3478f6" />
+                <Text style={styles.saveStatusText}>
+                  Saving schedule...
+                </Text>
+              </>
+            ) : (
+              <Text style={styles.saveStatusText}>
+                Schedule saved automatically after rearranging.
+              </Text>
+            )}
+          </View>
+        </>
+      }
+    />
+  </GestureHandlerRootView>
+);
+
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: "#111111",
+  },
+  contentContainer: {
+    paddingHorizontal: 24,
+    paddingTop: 65,
+    paddingBottom: 50,
+  },
+  loadingContainer: {
+    flex: 1,
+    backgroundColor: "#111111",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  backText: {
+    color: "#3478f6",
+    fontSize: 18,
+    marginBottom: 25,
+  },
+  title: {
+    color: "#ffffff",
+    fontSize: 30,
+    fontWeight: "bold",
+  },
+  subtitle: {
+    color: "#aaaaaa",
+    fontSize: 16,
+    marginTop: 8,
+  },
+  description: {
+    color: "#888888",
+    fontSize: 14,
+    marginTop: 8,
+    marginBottom: 25,
+  },
+  summaryCard: {
+    backgroundColor: "#222222",
+    padding: 18,
+    borderRadius: 12,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  summaryLabel: {
+    color: "#ffffff",
+    fontSize: 15,
+    fontWeight: "600",
+  },
+  summaryValue: {
+    color: "#3478f6",
+    fontSize: 18,
+    fontWeight: "bold",
+  },
+  sectionTitle: {
+    color: "#ffffff",
+    fontSize: 20,
+    fontWeight: "bold",
+    marginTop: 30,
+    marginBottom: 15,
+  },
+  dayCard: {
+    backgroundColor: "#222222",
+    padding: 18,
+    borderRadius: 12,
+    marginBottom: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  dayInfo: {
+    flex: 1,
+  },
+  dayName: {
+    color: "#aaaaaa",
+    fontSize: 13,
+    marginBottom: 5,
+  },
+  workoutName: {
+    color: "#ffffff",
+    fontSize: 17,
+    fontWeight: "600",
+  },
+  primaryLabel: {
+    color: "#3478f6",
+    fontSize: 13,
+    marginTop: 5,
+  },
+  chevron: {
+    color: "#888888",
+    fontSize: 28,
+    marginLeft: 10,
+  },
+  warningCard: {
+    backgroundColor: "#332a1c",
+    padding: 15,
+    borderRadius: 10,
+    marginTop: 20,
+  },
+  warningText: {
+    color: "#ffcc80",
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  saveButton: {
+    backgroundColor: "#3478f6",
+    padding: 17,
+    borderRadius: 10,
+    alignItems: "center",
+    marginTop: 30,
+  },
+  saveButtonDisabled: {
+    opacity: 0.5,
+  },
+  saveButtonText: {
+    color: "#ffffff",
+    fontSize: 17,
+    fontWeight: "bold",
+  },
+  // Highlight the workout currently being dragged.
+  draggingCard: {
+    backgroundColor: "#303a50",
+    borderWidth: 1,
+    borderColor: "#3478f6",
+  },
+
+  // Handle used to drag a workout to another day.
+  dragHandle: {
+    paddingHorizontal: 15,
+    paddingVertical: 12,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+
+  dragIcon: {
+    color: "#888888",
+    fontSize: 24,
+    fontWeight: "bold",
+  },
+  // Display the automatic save status.
+  saveStatusContainer: {
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 30,
+    marginBottom: 15,
+  },
+
+  saveStatusText: {
+    color: "#aaaaaa",
+    fontSize: 14,
+  },
+});

@@ -227,18 +227,16 @@ export default function NewProgram() {
         );
         }
 
-        await response.json();
+        // Get the newly created program from the backend.
+        const createdProgram = await response.json();
 
-        Alert.alert(
-        "Program Created",
-        `${lift}: ${currentPRNumber} lb → ${goalPR} lb\n${selectedWeeks} week program\nEstimated Attainability: ${attainability}/100`,
-        [
-            {
-            text: "View Programs",
-            onPress: () => router.replace("/programs"),
+        // Continue to the weekly workout split setup.
+        router.replace({
+            pathname: "/workout-split/[programId]",
+            params: {
+                programId: String(createdProgram.id),
             },
-        ]
-        );
+        });
     } catch (error) {
         console.error("Create program error:", error);
 

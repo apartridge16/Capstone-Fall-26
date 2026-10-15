@@ -2,13 +2,13 @@ import { router, useLocalSearchParams } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { useEffect, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View
+  ActivityIndicator,
+  Alert,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View
 } from "react-native";
 
 import { API_URL } from "../../constants/api";
@@ -483,18 +483,38 @@ export default function ProgramDashboard() {
         </Text>
       </View>
 
+      
+      {/* Open the weekly workout plan for this program. */}
       <TouchableOpacity
         style={styles.startWorkoutButton}
-        onPress={() => {
-          Alert.alert(
-            "Feature Coming Soon :D"
-          );
-        }}
+        onPress={() =>
+          router.push({
+            pathname: "/workout-plan/[programId]",
+            params: { programId: String(program.id) },
+          })
+        }
       >
         <Text style={styles.startWorkoutText}>
-          Start Week {program.current_week} Workout
+          View Workout Plan
         </Text>
       </TouchableOpacity>
+
+      {/* Allow users to return to their weekly workout schedule. */}
+      <TouchableOpacity
+        style={styles.weeklyScheduleButton}
+        onPress={() =>
+          router.push({
+            pathname: "/workout-split/[programId]",
+            params: { programId: String(program.id) },
+          })
+        }
+      >
+        <Text style={styles.weeklyScheduleText}>
+          Edit Weekly Schedule
+        </Text>
+        <Text style={styles.settingArrow}>›</Text>
+      </TouchableOpacity>
+
 
       <Text style={styles.sectionTitle}>
         Program Details
@@ -899,8 +919,27 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 18,
     alignItems: "center",
+    marginBottom: 12,
+  },
+
+  // Button to reopen the weekly workout split.
+  weeklyScheduleButton: {
+    backgroundColor: "#222222",
+    borderRadius: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 18,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
     marginBottom: 35,
   },
+
+  weeklyScheduleText: {
+    color: "#ffffff",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+
 
   startWorkoutText: {
     color: "#ffffff",

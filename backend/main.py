@@ -1,21 +1,18 @@
-from fastapi import Depends, FastAPI, HTTPException
-from sqlalchemy import select
+from datetime import datetime, timezone
 
 from auth import create_access_token, hash_password, verify_password
 from database import SessionLocal, engine, test_connection
 from dependencies import get_current_user
-from models import Base, Program, User
-from schemas import (
-    AccountDelete,
-    AccountUpdate,
-    ProgramCreate,
-    ProgramResponse,
-    ProgramUpdate,
-    TokenResponse,
-    UserCreate,
-    UserLogin,
-    UserResponse,
-)
+from fastapi import Depends, FastAPI, HTTPException
+from models import (Base, Program, User, WorkoutDay, WorkoutExercise,
+                    WorkoutSession, WorkoutSet)
+from schemas import (AccountDelete, AccountUpdate, ProgramCreate,
+                     ProgramResponse, ProgramUpdate, TokenResponse, UserCreate,
+                     UserLogin, UserResponse, WorkoutDayResponse,
+                     WorkoutSessionResponse, WorkoutSessionSave,
+                     WorkoutSplitSave)
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 # Create the FastAPI application.
 app = FastAPI()
@@ -430,3 +427,571 @@ def delete_program(
         return {
             "message": "Program deleted successfully"
         }
+
+
+# Get the weekly workout split for a strength progression program.
+@app.get(
+    "/programs/{program_id}/workout-split",
+    response_model=list[WorkoutDayResponse],
+)
+def get_workout_split(
+    program_id: int,
+    current_user: User = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        # Make sure the program belongs to the current user.
+        program = database.scalar(
+            select(Program).where(
+                Program.id == program_id,
+                Program.user_id == current_user.id,
+            )
+        )
+
+        if program is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Program not found",
+            )
+
+        # Return the workout days in Monday-to-Sunday order.
+        workout_days = database.scalars(
+            select(WorkoutDay)
+            .where(WorkoutDay.program_id == program_id)
+            .order_by(WorkoutDay.day_of_week)
+        ).all()
+
+        return workout_days
+
+
+# Create or replace the weekly workout split for a program.
+@app.put(
+    "/programs/{program_id}/workout-split",
+    response_model=list[WorkoutDayResponse],
+)
+def save_workout_split(
+    program_id: int,
+    split_data: WorkoutSplitSave,
+    current_user: User = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        # Make sure the program belongs to the current user.
+        program = database.scalar(
+            select(Program).where(
+                Program.id == program_id,
+                Program.user_id == current_user.id,
+            )
+        )
+
+        if program is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Program not found",
+            )
+
+        # A weekly split must contain exactly seven days.
+        if len(split_data.days) != 7:
+            raise HTTPException(
+                status_code=400,
+                detail="A workout split must contain exactly seven days",
+            )
+
+        # Make sure each weekday appears exactly once.
+        weekdays = [day.day_of_week for day in split_data.days]
+
+        if sorted(weekdays) != list(range(7)):
+            raise HTTPException(
+                status_code=400,
+                detail="Workout split must contain Monday through Sunday exactly once",
+            )
+
+        # Require one A, one B, and one C primary lift session.
+        primary_sessions = [
+            day.primary_session
+            for day in split_data.days
+            if day.primary_session is not None
+        ]
+
+        if sorted(primary_sessions) != ["A", "B", "C"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Workout split must contain exactly one primary session A, B, and C",
+            )
+
+        # Make sure workout names and muscle groups are valid.
+        for day in split_data.days:
+            if not day.workout_name.strip() or len(day.workout_name) > 100:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Each workout day must have a valid name (1-100 characters)",
+                )
+
+            if any(not group.strip() for group in day.muscle_groups):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Muscle group names cannot be empty",
+                )
+
+            # Rest days should not contain primary sessions or exercises.
+            if day.workout_name.strip().lower() == "rest":
+                if day.primary_session is not None or day.muscle_groups:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Rest days cannot contain muscle groups or primary sessions",
+                    )
+
+        # Remove the previous weekly template, if one exists.
+        old_days = database.scalars(
+            select(WorkoutDay).where(
+                WorkoutDay.program_id == program_id
+            )
+        ).all()
+
+        for old_day in old_days:
+            database.delete(old_day)
+
+        # Flush deletes before inserting replacement days.
+        database.flush()
+
+        # Save the new weekly workout template.
+        new_days = []
+
+        for day in split_data.days:
+            workout_day = WorkoutDay(
+                program_id=program_id,
+                day_of_week=day.day_of_week,
+                workout_name=day.workout_name.strip(),
+                muscle_groups=day.muscle_groups,
+                primary_session=day.primary_session,
+            )
+
+            database.add(workout_day)
+            new_days.append(workout_day)
+
+        database.commit()
+
+        for day in new_days:
+            database.refresh(day)
+
+        return sorted(new_days, key=lambda day: day.day_of_week)
+
+# Delete the weekly workout split without deleting the program.
+
+
+@app.delete("/programs/{program_id}/workout-split")
+def delete_workout_split(
+    program_id: int,
+    current_user: User = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        # Make sure the program belongs to the current user.
+        program = database.scalar(
+            select(Program).where(
+                Program.id == program_id,
+                Program.user_id == current_user.id,
+            )
+        )
+
+        if program is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Program not found",
+            )
+
+        workout_days = database.scalars(
+            select(WorkoutDay).where(
+                WorkoutDay.program_id == program_id
+            )
+        ).all()
+
+        for day in workout_days:
+            database.delete(day)
+
+        database.commit()
+
+        return {
+            "message": "Workout split deleted successfully"
+        }
+
+
+# Load a previously saved workout for a specific week and day.
+@app.get(
+    "/programs/{program_id}/weeks/{week}/days/{day}/workout",
+    response_model=WorkoutSessionResponse,
+)
+def get_individual_workout(
+    program_id: int,
+    week: int,
+    day: int,
+    current_user: User = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        # Make sure the program belongs to the signed-in user.
+        program = database.scalar(
+            select(Program).where(
+                Program.id == program_id,
+                Program.user_id == current_user.id,
+            )
+        )
+
+        if program is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Program not found",
+            )
+
+        # Make sure the requested week and day are valid.
+        if week < 1 or week > program.selected_weeks:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid program week",
+            )
+
+        if day < 0 or day > 6:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid workout day",
+            )
+
+        # Load the session, its exercises, and all recorded sets.
+        session = database.scalar(
+            select(WorkoutSession)
+            .options(
+                selectinload(WorkoutSession.exercises)
+                .selectinload(WorkoutExercise.sets)
+            )
+            .where(
+                WorkoutSession.program_id == program_id,
+                WorkoutSession.week_number == week,
+                WorkoutSession.day_of_week == day,
+            )
+        )
+
+        if session is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Workout not found",
+            )
+
+        return session
+
+
+# Create or update a workout and its exercise logs.
+@app.put(
+    "/programs/{program_id}/weeks/{week}/days/{day}/workout",
+    response_model=WorkoutSessionResponse,
+)
+def save_individual_workout(
+    program_id: int,
+    week: int,
+    day: int,
+    workout_data: WorkoutSessionSave,
+    current_user: User = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        # Make sure the program belongs to the signed-in user.
+        program = database.scalar(
+            select(Program).where(
+                Program.id == program_id,
+                Program.user_id == current_user.id,
+            )
+        )
+
+        if program is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Program not found",
+            )
+
+        if week < 1 or week > program.selected_weeks:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid program week",
+            )
+
+        if day < 0 or day > 6:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid workout day",
+            )
+
+        # Validate the primary session value.
+        if workout_data.primary_session not in (None, "A", "B", "C"):
+            raise HTTPException(
+                status_code=400,
+                detail="Primary session must be A, B, C, or null",
+            )
+
+        # Validate exercise order and individual sets.
+        exercise_orders = [
+            exercise.exercise_order
+            for exercise in workout_data.exercises
+        ]
+
+        if len(exercise_orders) != len(set(exercise_orders)):
+            raise HTTPException(
+                status_code=400,
+                detail="Exercise order values must be unique",
+            )
+
+        primary_exercises = [
+            exercise
+            for exercise in workout_data.exercises
+            if exercise.is_primary
+        ]
+
+        if len(primary_exercises) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail="A workout cannot have multiple primary lifts",
+            )
+
+        if workout_data.primary_session is not None:
+            if len(primary_exercises) != 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Primary workouts require exactly one primary lift",
+                )
+        elif primary_exercises:
+            raise HTTPException(
+                status_code=400,
+                detail="Non-primary workouts cannot contain a primary lift",
+            )
+
+        for exercise in workout_data.exercises:
+            set_orders = [item.set_order for item in exercise.sets]
+
+            if len(set_orders) != len(set(set_orders)):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Set order values must be unique per exercise",
+                )
+
+            for item in exercise.sets:
+                if item.set_type not in ("warmup", "working"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Set type must be warmup or working",
+                    )
+
+                if item.set_type == "warmup" and item.rir is not None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Warm-up sets cannot have RIR",
+                    )
+
+                if item.completed:
+                    if item.weight is None or item.reps is None or item.reps < 1:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Completed sets require weight and positive reps",
+                        )
+
+                    if item.set_type == "working" and item.rir is None:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Completed working sets require RIR",
+                        )
+
+        # Find an existing workout for this week and day.
+        session = database.scalar(
+            select(WorkoutSession).where(
+                WorkoutSession.program_id == program_id,
+                WorkoutSession.week_number == week,
+                WorkoutSession.day_of_week == day,
+            )
+        )
+
+        if session is not None:
+            # Completed workouts must remain unchanged.
+            if session.status == "completed":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Completed workouts cannot be edited",
+                )
+
+            session.workout_name = workout_data.workout_name
+            session.primary_session = workout_data.primary_session
+
+            # Replace the existing exercise logs with the new snapshot.
+            old_exercises = database.scalars(
+                select(WorkoutExercise).where(
+                    WorkoutExercise.session_id == session.id
+                )
+            ).all()
+
+            for old_exercise in old_exercises:
+                old_sets = database.scalars(
+                    select(WorkoutSet).where(
+                        WorkoutSet.workout_exercise_id == old_exercise.id
+                    )
+                ).all()
+
+                for old_set in old_sets:
+                    database.delete(old_set)
+
+                database.delete(old_exercise)
+
+            database.flush()
+
+        else:
+            # Create the workout session if it does not exist.
+            session = WorkoutSession(
+                program_id=program_id,
+                week_number=week,
+                day_of_week=day,
+                workout_name=workout_data.workout_name,
+                primary_session=workout_data.primary_session,
+                status="in_progress",
+            )
+
+            database.add(session)
+            database.flush()
+
+        # Save the exercises and their individual sets.
+        for exercise_data in workout_data.exercises:
+            exercise = WorkoutExercise(
+                session_id=session.id,
+                exercise_id=exercise_data.exercise_id,
+                exercise_name=exercise_data.exercise_name,
+                muscle_group=exercise_data.muscle_group,
+                category_name=exercise_data.category_name,
+                exercise_order=exercise_data.exercise_order,
+                is_primary=exercise_data.is_primary,
+            )
+
+            database.add(exercise)
+            database.flush()
+
+            for set_data in exercise_data.sets:
+                workout_set = WorkoutSet(
+                    workout_exercise_id=exercise.id,
+                    set_order=set_data.set_order,
+                    set_type=set_data.set_type,
+                    weight=set_data.weight,
+                    reps=set_data.reps,
+                    rir=set_data.rir,
+                    completed=set_data.completed,
+                )
+
+                database.add(workout_set)
+
+        database.commit()
+
+        # Reload the complete workout for the response.
+        saved_session = database.scalar(
+            select(WorkoutSession)
+            .options(
+                selectinload(WorkoutSession.exercises)
+                .selectinload(WorkoutExercise.sets)
+            )
+            .where(WorkoutSession.id == session.id)
+        )
+
+        return saved_session
+
+
+# Finish a workout and preserve its exercise history.
+@app.post(
+    "/programs/{program_id}/weeks/{week}/days/{day}/workout/complete",
+    response_model=WorkoutSessionResponse,
+)
+def complete_individual_workout(
+    program_id: int,
+    week: int,
+    day: int,
+    current_user: User = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        # Make sure the program belongs to the signed-in user.
+        program = database.scalar(
+            select(Program).where(
+                Program.id == program_id,
+                Program.user_id == current_user.id,
+            )
+        )
+
+        if program is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Program not found",
+            )
+
+        # Make sure the requested week and day are valid.
+        if week < 1 or week > program.selected_weeks:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid program week",
+            )
+
+        if day < 0 or day > 6:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid workout day",
+            )
+
+        # Load the workout and all of its recorded exercises and sets.
+        session = database.scalar(
+            select(WorkoutSession)
+            .options(
+                selectinload(WorkoutSession.exercises)
+                .selectinload(WorkoutExercise.sets)
+            )
+            .where(
+                WorkoutSession.program_id == program_id,
+                WorkoutSession.week_number == week,
+                WorkoutSession.day_of_week == day,
+            )
+        )
+
+        if session is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Workout not found. Save the workout before completing it.",
+            )
+
+        # Prevent the same workout from being completed twice.
+        if session.status == "completed":
+            raise HTTPException(
+                status_code=409,
+                detail="Workout has already been completed",
+            )
+
+        # Make sure at least one exercise has been recorded.
+        if not session.exercises:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot complete a workout without exercises",
+            )
+
+        # Make sure at least one working set has been completed.
+        completed_working_sets = [
+            workout_set
+            for exercise in session.exercises
+            for workout_set in exercise.sets
+            if workout_set.set_type == "working"
+            and workout_set.completed
+        ]
+
+        if not completed_working_sets:
+            raise HTTPException(
+                status_code=400,
+                detail="Complete at least one working set before finishing the workout",
+            )
+
+        # Mark the workout as completed and record the timestamp.
+        session.status = "completed"
+        session.completed_at = datetime.now(timezone.utc)
+
+        database.commit()
+
+        # Return the completed workout with all exercises and sets.
+        completed_session = database.scalar(
+            select(WorkoutSession)
+            .options(
+                selectinload(WorkoutSession.exercises)
+                .selectinload(WorkoutExercise.sets)
+            )
+            .where(WorkoutSession.id == session.id)
+        )
+
+        return completed_session
