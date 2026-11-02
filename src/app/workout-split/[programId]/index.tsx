@@ -15,6 +15,7 @@ import {
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 import { API_URL } from "../../../constants/api";
+import { calendarProgramWeek, formatProgramDate, scheduledWorkoutDate } from "../../../utils/programCalendar";
 import {
   assignPrimarySessions,
   createDefaultSplit,
@@ -33,6 +34,9 @@ export default function WorkoutSplitOverview() {
   const { programId } = useLocalSearchParams<{ programId: string }>();
 
   const [lift, setLift] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [selectedWeek, setSelectedWeek] = useState(1);
+  const [totalWeeks, setTotalWeeks] = useState(1);
   const [days, setDays] = useState<DraggableWorkoutDay[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -92,6 +96,9 @@ export default function WorkoutSplitOverview() {
 
           if (active) {
             setLift(program.lift);
+            setStartDate(program.start_date);
+            setTotalWeeks(program.selected_weeks);
+            setSelectedWeek(calendarProgramWeek(program.start_date, program.selected_weeks));
 
             // Use the saved split, or generate a default for new programs.
             const workoutDays =
@@ -257,6 +264,10 @@ export default function WorkoutSplitOverview() {
 
   // Save the complete weekly schedule.
   async function handleSaveSplit() {
+    if (saving || pendingSavesRef.current > 0) {
+      Alert.alert("Saving Schedule", "Please wait for the latest changes to finish saving.");
+      return;
+    }
     if (!hasValidPrimarySessions(days)) {
       Alert.alert(
         "Incomplete Workout Split",
@@ -305,16 +316,10 @@ export default function WorkoutSplitOverview() {
         );
       }
 
-      Alert.alert("Success", "Your weekly workout split has been saved.", [
-        {
-          text: "View Program",
-          onPress: () =>
-            router.replace({
-              pathname: "/program/[id]",
-              params: { id: programId },
-            }),
-        },
-      ]);
+      router.replace({
+        pathname: "/workout-plan/[programId]",
+        params: { programId },
+      });
     } catch (error) {
       Alert.alert(
         "Error",
@@ -380,6 +385,18 @@ return (
             </Text>
           </View>
 
+          <View style={styles.weekNavigation}>
+            <TouchableOpacity onPress={() => setSelectedWeek((week) => Math.max(1, week - 1))} disabled={selectedWeek === 1}>
+              <Text style={[styles.weekArrow, selectedWeek === 1 && styles.weekArrowDisabled]}>‹</Text>
+            </TouchableOpacity>
+            <View style={{ alignItems: "center" }}>
+              <Text style={styles.weekHeading}>Week {selectedWeek} of {totalWeeks}</Text>
+              {startDate ? <Text style={styles.weekDates}>{formatProgramDate(scheduledWorkoutDate(startDate, selectedWeek, 0))} – {formatProgramDate(scheduledWorkoutDate(startDate, selectedWeek, 6))}</Text> : null}
+            </View>
+            <TouchableOpacity onPress={() => setSelectedWeek((week) => Math.min(totalWeeks, week + 1))} disabled={selectedWeek === totalWeeks}>
+              <Text style={[styles.weekArrow, selectedWeek === totalWeeks && styles.weekArrowDisabled]}>›</Text>
+            </TouchableOpacity>
+          </View>
           <Text style={styles.sectionTitle}>
             Your Weekly Schedule
           </Text>
@@ -402,7 +419,7 @@ return (
             disabled={isActive}
           >
             <Text style={styles.dayName}>
-              {WEEKDAYS[item.day_of_week]}
+              {WEEKDAYS[item.day_of_week]}{startDate ? ` ${formatProgramDate(scheduledWorkoutDate(startDate, selectedWeek, item.day_of_week))}` : ""}
             </Text>
 
             <Text style={styles.workoutName}>
@@ -437,6 +454,16 @@ return (
               </Text>
             </View>
           )}
+
+          <TouchableOpacity
+            style={{ backgroundColor: "#3478f6", padding: 17, borderRadius: 12, alignItems: "center", marginTop: 22 }}
+            onPress={() => void handleSaveSplit()}
+            disabled={saving || pendingSavesRef.current > 0}
+          >
+            <Text style={{ color: "#fff", fontWeight: "bold", fontSize: 17 }}>
+              {saving || pendingSavesRef.current > 0 ? "Saving..." : "Save Program"}
+            </Text>
+          </TouchableOpacity>
 
           <View style={styles.saveStatusContainer}>
             {saving ? (
@@ -595,6 +622,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
 
+  weekNavigation: { backgroundColor: "#222222", borderRadius: 12, padding: 14, marginTop: 18, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  weekArrow: { color: "#3478f6", fontSize: 32, paddingHorizontal: 12 },
+  weekArrowDisabled: { color: "#555555" },
+  weekHeading: { color: "#ffffff", fontSize: 18, fontWeight: "bold" },
+  weekDates: { color: "#aaaaaa", fontSize: 12, marginTop: 4 },
   dragIcon: {
     color: "#888888",
     fontSize: 24,

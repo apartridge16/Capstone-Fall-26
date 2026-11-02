@@ -2,26 +2,30 @@ import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { useCallback, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View
+  ActivityIndicator,
+  Alert,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View
 } from "react-native";
 
 import { API_URL } from "../../../constants/api";
+import { calendarProgramWeek, formatProgramDate, scheduledWorkoutDate, toDateOnly } from "../../../utils/programCalendar";
+import { getTrainingPhase } from "../../../utils/trainingPhases";
 import {
-    createDefaultSplit,
-    normalizeWorkoutDay,
-    WEEKDAYS,
-    type WorkoutDay
+  createDefaultSplit,
+  normalizeWorkoutDay,
+  WEEKDAYS,
+  type WorkoutDay
 } from "../../../utils/workoutSplit";
 
 type ProgramSummary = {
+  template_id?: string | null;
   lift: string;
   current_week: number;
+  start_date: string;
   selected_weeks: number;
 };
 
@@ -30,12 +34,17 @@ export default function WeeklyWorkoutPlan() {
   const [program, setProgram] = useState<ProgramSummary | null>(null);
   const [days, setDays] = useState<WorkoutDay[]>([]);
   const [selectedWeek, setSelectedWeek] = useState(1);
+  // The current calendar week is selected whenever this screen opens.
   const [loading, setLoading] = useState(true);
+  const [workoutStatuses, setWorkoutStatuses] = useState<Record<number, "completed" | "in_progress" | "not_started">>({});
+  const [statusesLoading, setStatusesLoading] = useState(false);
+  const [todayDate, setTodayDate] = useState(() => toDateOnly(new Date()));
 
   // Reload the saved schedule whenever this screen becomes active.
   useFocusEffect(
     useCallback(() => {
       let active = true;
+      setTodayDate(toDateOnly(new Date()));
 
       async function loadWorkoutPlan() {
         if (!programId) {
@@ -71,12 +80,8 @@ export default function WeeklyWorkoutPlan() {
 
           if (active) {
             setProgram(loadedProgram);
-            setSelectedWeek(
-              Math.min(
-                Math.max(loadedProgram.current_week, 1),
-                loadedProgram.selected_weeks
-              )
-            );
+            // Reset to today's calendar week on every entry to the screen.
+            setSelectedWeek(calendarProgramWeek(loadedProgram.start_date, loadedProgram.selected_weeks));
             setDays(
               workoutDays
                 .map((day) => normalizeWorkoutDay(day, loadedProgram.lift))
@@ -100,6 +105,43 @@ export default function WeeklyWorkoutPlan() {
         active = false;
       };
     }, [programId])
+  );
+
+
+  // Refresh the selected week's statuses whenever it changes or the screen regains focus.
+  useFocusEffect(
+    useCallback(() => {
+      if (!programId || !program) return;
+      let active = true;
+      setStatusesLoading(true);
+      setWorkoutStatuses({});
+
+      async function loadStatuses() {
+        try {
+          const token = await SecureStore.getItemAsync("access_token");
+          if (!token) return;
+          const results = await Promise.all(
+            Array.from({ length: 7 }, async (_, dayIndex) => {
+              const response = await fetch(
+                `${API_URL}/programs/${programId}/weeks/${selectedWeek}/days/${dayIndex}/workout`,
+                { headers: { Authorization: `Bearer ${token}` } }
+              );
+              if (response.status === 404) return [dayIndex, "not_started"] as const;
+              if (!response.ok) throw new Error(`Unable to load workout status (HTTP ${response.status}).`);
+              const session: { status: string } = await response.json();
+              return [dayIndex, session.status === "completed" ? "completed" : "in_progress"] as const;
+            })
+          );
+          if (active) setWorkoutStatuses(Object.fromEntries(results));
+        } catch (error) {
+          if (active) Alert.alert("Status Error", error instanceof Error ? error.message : "Unable to load workout statuses.");
+        } finally {
+          if (active) setStatusesLoading(false);
+        }
+      }
+      void loadStatuses();
+      return () => { active = false; };
+    }, [programId, selectedWeek, program?.selected_weeks])
   );
 
 
@@ -135,6 +177,8 @@ export default function WeeklyWorkoutPlan() {
     );
   }
 
+  const phase = getTrainingPhase(program.template_id, selectedWeek);
+
   const workoutCount = days.filter(
     (day) => day.primary_session !== null || day.muscle_groups.length > 0
   ).length;
@@ -169,6 +213,9 @@ export default function WeeklyWorkoutPlan() {
         <View style={styles.weekInfo}>
           <Text style={styles.weekTitle}>Week {selectedWeek}</Text>
           <Text style={styles.weekSubtitle}>of {program.selected_weeks} weeks</Text>
+          <Text style={styles.weekSubtitle}>
+            {formatProgramDate(scheduledWorkoutDate(program.start_date, selectedWeek, 0))} – {formatProgramDate(scheduledWorkoutDate(program.start_date, selectedWeek, 6))}
+          </Text>
         </View>
 
         <TouchableOpacity
@@ -189,11 +236,23 @@ export default function WeeklyWorkoutPlan() {
         </TouchableOpacity>
       </View>
 
+      {phase && (
+        <View style={styles.phaseCard}>
+          <Text style={styles.phaseLabel}>TRAINING PHASE · WEEKS {phase.startWeek}–{phase.endWeek}</Text>
+          <Text style={styles.phaseName}>{phase.name}</Text>
+          <Text style={styles.phaseDescription}>{phase.description}</Text>
+        </View>
+      )}
+
       <Text style={styles.sectionTitle}>Your Workouts</Text>
 
       {days.map((day) => {
         const isRestDay =
           day.primary_session === null && day.muscle_groups.length === 0;
+
+        const isCurrentWorkout = !isRestDay &&
+          toDateOnly(scheduledWorkoutDate(program.start_date, selectedWeek, day.day_of_week)) === todayDate &&
+          workoutStatuses[day.day_of_week] !== "completed";
 
         return (
           <TouchableOpacity
@@ -203,7 +262,7 @@ export default function WeeklyWorkoutPlan() {
             disabled={isRestDay}
           >
             <View style={styles.dayInfo}>
-              <Text style={styles.dayName}>{WEEKDAYS[day.day_of_week]}</Text>
+              <Text style={styles.dayName}>{WEEKDAYS[day.day_of_week]} {formatProgramDate(scheduledWorkoutDate(program.start_date, selectedWeek, day.day_of_week))}</Text>
               <Text style={styles.workoutName}>
                 {isRestDay ? "Rest Day" : day.workout_name}
               </Text>
@@ -215,8 +274,16 @@ export default function WeeklyWorkoutPlan() {
             </View>
 
             <View style={styles.statusContainer}>
-              <Text style={styles.statusText}>
-                {isRestDay ? "Rest" : "Not Started"}
+              <Text style={[
+                styles.statusText,
+                !isRestDay && workoutStatuses[day.day_of_week] === "completed" && styles.completedStatus,
+                isCurrentWorkout && styles.currentStatus,
+                
+              ]}>
+                {isRestDay ? "Rest" : statusesLoading ? "Loading..." :
+                  workoutStatuses[day.day_of_week] === "completed" ? "Completed" :
+                  isCurrentWorkout ? "Current Workout" :
+                  workoutStatuses[day.day_of_week] === "in_progress" ? "Not Completed" : "Not Started"}
               </Text>
               {!isRestDay && <Text style={styles.chevron}>›</Text>}
             </View>
@@ -225,7 +292,7 @@ export default function WeeklyWorkoutPlan() {
       })}
 
       <Text style={styles.footerText}>
-        Completed workout indicators will appear here once workout logging is enabled.
+        Workout statuses update when you return from logging a workout.
       </Text>
     </ScrollView>
   );
@@ -254,6 +321,10 @@ const styles = StyleSheet.create({
     marginTop: 8,
     marginBottom: 25,
   },
+  phaseCard: { backgroundColor: "#1c2b42", borderRadius: 12, padding: 18, marginTop: 8 },
+  phaseLabel: { color: "#80aaff", fontSize: 11, fontWeight: "bold" },
+  phaseName: { color: "#ffffff", fontSize: 19, fontWeight: "bold", marginTop: 6 },
+  phaseDescription: { color: "#bbbbbb", fontSize: 13, lineHeight: 19, marginTop: 5 },
   weekCard: {
     backgroundColor: "#222222",
     borderRadius: 12,
@@ -301,6 +372,8 @@ const styles = StyleSheet.create({
   primaryLabel: { color: "#3478f6", fontSize: 13, marginTop: 5 },
   statusContainer: { flexDirection: "row", alignItems: "center", gap: 10 },
   statusText: { color: "#aaaaaa", fontSize: 12 },
+  completedStatus: { color: "#65c58d", fontWeight: "600" },
+  currentStatus: { color: "#e8b55b", fontWeight: "600" },
   chevron: { color: "#888888", fontSize: 28 },
   footerText: {
     color: "#888888",

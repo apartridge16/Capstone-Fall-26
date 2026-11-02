@@ -1,11 +1,10 @@
-
-import { useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import {
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    View
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View
 } from "react-native";
 
 // Each set tracks its own weight, reps, and RIR.
@@ -21,11 +20,17 @@ export type WorkoutSet = {
 type Props = {
   exerciseName: string;
   isPrimary?: boolean;
+  targetRir?: string;
+  lockPrimaryPrescription?: boolean;
+
+  // Allow the parent screen to manage the sets.
+  sets?: WorkoutSet[];
+  onSetsChange?: Dispatch<SetStateAction<WorkoutSet[]>>;
 };
 
 let nextSetId = 0;
 
-function createSet(type: "warmup" | "working"): WorkoutSet {
+export function createSet(type: "warmup" | "working"): WorkoutSet {
   nextSetId += 1;
 
   return {
@@ -38,16 +43,37 @@ function createSet(type: "warmup" | "working"): WorkoutSet {
   };
 }
 
-export default function ExerciseSetLogger({
-  exerciseName,
-  isPrimary = false,
-}: Props) {
-  const [sets, setSets] = useState<WorkoutSet[]>(() => [
+// Create the initial sets for an exercise.
+export function createDefaultSets(isPrimary = false): WorkoutSet[] {
+  return [
     ...(isPrimary ? [createSet("warmup")] : []),
     createSet("working"),
     createSet("working"),
     createSet("working"),
-  ]);
+  ];
+}
+
+export default function ExerciseSetLogger({
+  exerciseName,
+  isPrimary = false,
+  targetRir,
+  lockPrimaryPrescription = false,
+  sets: controlledSets,
+  onSetsChange,
+}: Props) {
+  // Keep internal state for existing usages of the component.
+  const [internalSets, setInternalSets] = useState<WorkoutSet[]>(() =>
+    createDefaultSets(isPrimary)
+  );
+
+  // Use parent-managed state when both props are supplied.
+  const isControlled =
+    controlledSets !== undefined && onSetsChange !== undefined;
+
+  const sets = isControlled ? controlledSets : internalSets;
+
+  const setSets: Dispatch<SetStateAction<WorkoutSet[]>> =
+    isControlled ? onSetsChange : setInternalSets;
 
   // Update one field without changing the other sets.
   function updateSet(
@@ -55,6 +81,7 @@ export default function ExerciseSetLogger({
     field: "weight" | "reps" | "rir",
     value: string
   ) {
+    if (lockPrimaryPrescription && isPrimary && field !== "rir") return;
     setSets((current) =>
       current.map((set) =>
         set.id === id
@@ -66,49 +93,35 @@ export default function ExerciseSetLogger({
 
   // A completed set must have valid weight and reps.
   function toggleCompleted(id: string) {
-    setSets((current) =>
-      current.map((set) => {
-        if (set.id !== id) return set;
-
-        if (set.completed) {
-          return { ...set, completed: false };
-        }
-
-        const weight = Number(set.weight);
-        const reps = Number(set.reps);
-        const rir = Number(set.rir);
-
-        const validWeight =
-          set.weight.trim() !== "" &&
-          Number.isFinite(weight) &&
-          weight >= 0;
-
-        const validReps =
-          set.reps.trim() !== "" &&
-          Number.isInteger(reps) &&
-          reps > 0;
-
-        const validRir =
-          set.type === "warmup" ||
-          (set.rir.trim() !== "" &&
-            Number.isFinite(rir) &&
-            rir >= 0 &&
-            rir <= 10);
-
-        if (!validWeight || !validReps || !validRir) {
-          return set;
-        }
-
-        return { ...set, completed: true };
-      })
-    );
+    setSets((current) => {
+      const index = current.findIndex(set => set.id === id);
+      if (index < 0) return current;
+      const set = current[index];
+      if (set.completed) {
+        // Undo only this set. Never rewind subsequent completed sets.
+        return current.map(item => item.id === id ? { ...item, completed: false } : item);
+      }
+      const weight = Number(set.weight);
+      const reps = Number(set.reps);
+      const rir = Number(set.rir);
+      if (set.weight.trim() === "" || !Number.isFinite(weight) || weight <= 0 ||
+          set.reps.trim() === "" || !Number.isInteger(reps) || reps <= 0 ||
+          (set.type === "working" && (set.rir.trim() === "" || !Number.isFinite(rir) || rir < 0 || rir > 10))) {
+        return current;
+      }
+      const next = current.map(item => item.id === id ? { ...item, completed: true } : item);
+      // Server calculates the next prescribed weight after autosave.
+       return next;
+    });
   }
 
   function addSet(type: "warmup" | "working") {
+    if (lockPrimaryPrescription && isPrimary) return;
     setSets((current) => [...current, createSet(type)]);
   }
 
   function removeSet(id: string) {
+    if (lockPrimaryPrescription && isPrimary) return;
     setSets((current) =>
       current.length > 1
         ? current.filter((set) => set.id !== id)
@@ -128,7 +141,7 @@ export default function ExerciseSetLogger({
       <Text style={styles.exerciseTitle}>{exerciseName}</Text>
 
       {isPrimary && (
-        <Text style={styles.target}>Working-set target: 1–2 RIR</Text>
+        <Text style={styles.target}>Working-set target: {targetRir ?? "1–2"} RIR</Text>
       )}
 
       <View style={styles.tableHeader}>
@@ -182,6 +195,7 @@ export default function ExerciseSetLogger({
               placeholder="0"
               placeholderTextColor="#777777"
               value={set.weight}
+              editable={!(lockPrimaryPrescription && isPrimary)}
               onChangeText={(value) =>
                 updateSet(set.id, "weight", value)
               }
@@ -193,6 +207,7 @@ export default function ExerciseSetLogger({
               placeholder="0"
               placeholderTextColor="#777777"
               value={set.reps}
+              editable={!(lockPrimaryPrescription && isPrimary)}
               onChangeText={(value) =>
                 updateSet(set.id, "reps", value)
               }
@@ -214,7 +229,8 @@ export default function ExerciseSetLogger({
             />
 
             <TouchableOpacity
-              style={styles.removeButton}
+              style={[styles.removeButton, lockPrimaryPrescription && isPrimary && { opacity: 0.2 }]}
+              disabled={lockPrimaryPrescription && isPrimary}
               onPress={() => removeSet(set.id)}
             >
               <Text style={styles.removeText}>×</Text>
@@ -223,7 +239,7 @@ export default function ExerciseSetLogger({
         );
       })}
 
-      <View style={styles.actions}>
+      {!(lockPrimaryPrescription && isPrimary) && <View style={styles.actions}>
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => addSet("working")}
@@ -237,7 +253,7 @@ export default function ExerciseSetLogger({
         >
           <Text style={styles.actionText}>+ Warm-up</Text>
         </TouchableOpacity>
-      </View>
+      </View>}
 
       <View style={styles.summary}>
         <Text style={styles.summaryText}>

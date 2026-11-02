@@ -2,20 +2,29 @@ import { router } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { useMemo, useState } from "react";
 import {
-    Alert,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    View
+  Alert,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View
 } from "react-native";
 import { API_URL } from "../constants/api";
+import { formatProgramDate, isValidProgramDate } from "../utils/programCalendar";
 
 type Lift = "Bench Press" | "Squat" | "Deadlift";
 
 const LIFTS: Lift[] = ["Bench Press", "Squat", "Deadlift"];
-const PROGRAM_LENGTHS = [6, 8, 10, 12, 14];
+const PROGRAM_WEEKS = 12;
+const PROGRAM_TEMPLATE = "strength_12_week_v1";
+
+// Recommend the upcoming Monday, including today when it is Monday.
+function nextMonday(): Date {
+  const today = new Date();
+  const offset = (8 - today.getDay()) % 7;
+  return new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset);
+}
 
 const MIN_INCREASE = 2.5;
 const MAX_INCREASE = 25;
@@ -24,7 +33,7 @@ export default function NewProgram() {
   const [lift, setLift] = useState<Lift | null>(null);
   const [currentPR, setCurrentPR] = useState("");
   const [goalPercent, setGoalPercent] = useState(5);
-  const [selectedWeeks, setSelectedWeeks] = useState(6);
+  const [startDateInput, setStartDateInput] = useState(() => formatProgramDate(nextMonday()));
 
   const currentPRNumber = Number(currentPR);
 
@@ -95,70 +104,7 @@ export default function NewProgram() {
     };
   }
 
-  function getRecommendedWeeks(percent: number) {
-    if (percent <= 5) {
-      return 6;
-    }
-
-    if (percent <= 10) {
-      return 8;
-    }
-
-    if (percent <= 15) {
-      return 10;
-    }
-
-    if (percent <= 20) {
-      return 12;
-    }
-
-    return 14;
-  }
-
-
-  function calculateAttainability(
-    percent: number,
-    weeks: number,
-    recommendedWeeks: number
-  ) {
-    // Interpolate from approximately 95 at +2.5%
-    // to approximately 55 at +25%.
-    const difficultyPosition =
-      (percent - MIN_INCREASE) /
-      (MAX_INCREASE - MIN_INCREASE);
-
-    let score = 95 - difficultyPosition * 40;
-
-    const weekDifference = weeks - recommendedWeeks;
-
-    if (weekDifference > 0) {
-      // Extra time helps, but with diminishing benefit.
-      score += (weekDifference / 2) * 4;
-    } else if (weekDifference < 0) {
-      // Shortening the program carries a larger penalty.
-      score += (weekDifference / 2) * 5;
-    }
-
-    // Never display certainty.
-    score = Math.min(score, 99);
-
-    // Keep the score within a useful display range.
-    score = Math.max(score, 20);
-
-    return Math.round(score);
-  }
-
-  const classification =
-    getGoalClassification(actualIncrease || goalPercent);
-
-  const recommendedWeeks =
-    getRecommendedWeeks(actualIncrease || goalPercent);
-
-  const attainability = calculateAttainability(
-    actualIncrease || goalPercent,
-    selectedWeeks,
-    recommendedWeeks
-  );
+  const classification = getGoalClassification(actualIncrease || goalPercent);
 
   function decreaseGoal() {
     setGoalPercent((previous) =>
@@ -189,6 +135,16 @@ export default function NewProgram() {
         return;
     }
 
+    // Convert the displayed US date into a timezone-independent date string.
+    const dateParts = startDateInput.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    const startDate = dateParts
+      ? `${dateParts[3]}-${dateParts[1].padStart(2, "0")}-${dateParts[2].padStart(2, "0")}`
+      : "";
+    if (!isValidProgramDate(startDate)) {
+      Alert.alert("Invalid Start Date", "Enter a valid date as MM/DD/YYYY.");
+      return;
+    }
+
     try {
         const token = await SecureStore.getItemAsync("access_token");
 
@@ -213,9 +169,11 @@ export default function NewProgram() {
             starting_pr: currentPRNumber,
             goal_pr: goalPR,
             goal_increase_percent: actualIncrease,
-            recommended_weeks: recommendedWeeks,
-            selected_weeks: selectedWeeks,
-            initial_attainability: attainability,
+            recommended_weeks: PROGRAM_WEEKS,
+            selected_weeks: PROGRAM_WEEKS,
+            initial_attainability: 0,
+            template_id: PROGRAM_TEMPLATE,
+            start_date: startDate,
         }),
         });
 
@@ -385,126 +343,55 @@ export default function NewProgram() {
             </View>
           </View>
 
-          {/* Program Length */}
+                     {/* Standard 12-week training program. */}
+           <Text style={styles.sectionTitle}>Training Program</Text>
+           <View style={styles.recommendationCard}>
+             <Text style={styles.recommendationLabel}>STANDARD PROGRAM</Text>
+             <Text style={styles.recommendationValue}>12-Week Strength Development</Text>
+             <Text style={styles.recommendationText}>
+               Weeks 1–4: Foundation  •  Weeks 5–8: Strength{"\n"}
+               Weeks 9–11: Intensification  •  Week 12: Taper & Assessment
+             </Text>
+           </View>
 
-          <Text style={styles.sectionTitle}>
-            Program Length
-          </Text>
+{/* Program Start Date */}
+          <Text style={styles.sectionTitle}>Program Start Date</Text>
+          <Text style={styles.dateHint}>We recommend the next Monday. You can enter another date (MM/DD/YYYY).</Text>
+          <TextInput
+            style={styles.dateInput}
+            value={startDateInput}
+            onChangeText={setStartDateInput}
+            keyboardType="numbers-and-punctuation"
+            placeholder="MM/DD/YYYY"
+            placeholderTextColor="#777777"
+            maxLength={10}
+          />
 
-          <View style={styles.recommendationCard}>
-            <Text style={styles.recommendationLabel}>
-              RECOMMENDED
-            </Text>
+          <TouchableOpacity onPress={() => setStartDateInput(formatProgramDate(nextMonday()))} style={{ marginBottom: 18 }}>
+            <Text style={styles.recommendationLabel}>Use recommended Monday</Text>
+          </TouchableOpacity>
 
-            <Text style={styles.recommendationValue}>
-              {recommendedWeeks} weeks
-            </Text>
+          {/* Goal guidance */}
 
-            <Text style={styles.recommendationText}>
-              Based on your selected {actualIncrease.toFixed(1)}%
-              strength increase.
-            </Text>
-          </View>
+                     <View style={styles.attainabilityCard}>
+             <Text style={styles.attainabilityLabel}>YOUR STRENGTH GOAL</Text>
+             <Text style={styles.attainabilityDescription}>
+               {classification.description} Results vary with training experience, recovery, and consistency.
+               This program does not guarantee a particular PR increase.
+             </Text>
+           </View>
 
-          <Text style={styles.chooseTimeText}>
-            Choose your program length
-          </Text>
-
-          <View style={styles.weekContainer}>
-            {PROGRAM_LENGTHS.map((weeks) => (
-              <TouchableOpacity
-                key={weeks}
-                style={[
-                  styles.weekButton,
-                  selectedWeeks === weeks &&
-                    styles.weekButtonSelected,
-                ]}
-                onPress={() => setSelectedWeeks(weeks)}
-              >
-                <Text
-                  style={[
-                    styles.weekNumber,
-                    selectedWeeks === weeks &&
-                      styles.weekNumberSelected,
-                  ]}
-                >
-                  {weeks}
-                </Text>
-
-                <Text
-                  style={[
-                    styles.weekLabel,
-                    selectedWeeks === weeks &&
-                      styles.weekLabelSelected,
-                  ]}
-                >
-                  weeks
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          {/* Attainability */}
-
-          <View style={styles.attainabilityCard}>
-            <Text style={styles.attainabilityLabel}>
-              ESTIMATED ATTAINABILITY
-            </Text>
-
-            <Text style={styles.attainabilityScore}>
-              {attainability}
-              <Text style={styles.attainabilityOutOf}>
-                /100
-              </Text>
-            </Text>
-
-            <View style={styles.attainabilityBar}>
-              <View
-                style={[
-                  styles.attainabilityFill,
-                  {
-                    width: `${attainability}%`,
-                  },
-                ]}
-              />
-            </View>
-
-            {selectedWeeks > recommendedWeeks && (
-              <Text style={styles.attainabilityDescription}>
-                Giving yourself additional time may improve the
-                attainability of your selected PR goal.
-              </Text>
-            )}
-
-            {selectedWeeks === recommendedWeeks && (
-              <Text style={styles.attainabilityDescription}>
-                This is the recommended timeframe for your
-                selected PR goal.
-              </Text>
-            )}
-
-            {selectedWeeks < recommendedWeeks && (
-              <Text style={styles.warningText}>
-                This timeframe is shorter than recommended for
-                your selected goal. Consider increasing your
-                program length or reducing your goal.
-              </Text>
-            )}
-
-            <Text style={styles.disclaimer}>
-              This score is an estimate based on goal difficulty
-              and program length. It is not a guaranteed
-              probability of success.
-            </Text>
-          </View>
-
-          {/* Summary */}
+{/* Summary */}
 
           <View style={styles.summaryCard}>
             <Text style={styles.summaryTitle}>
               Program Summary
             </Text>
 
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Start Date</Text>
+              <Text style={styles.summaryValue}>{startDateInput}</Text>
+            </View>
             <View style={styles.summaryRow}>
               <Text style={styles.summaryLabel}>Lift</Text>
               <Text style={styles.summaryValue}>
@@ -542,7 +429,7 @@ export default function NewProgram() {
                 Program
               </Text>
               <Text style={styles.summaryValue}>
-                {selectedWeeks} weeks
+                {PROGRAM_WEEKS} weeks
               </Text>
             </View>
           </View>
@@ -917,6 +804,8 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
 
+  dateHint: { color: "#aaaaaa", fontSize: 13, marginBottom: 10 },
+  dateInput: { backgroundColor: "#222222", color: "#ffffff", fontSize: 17, borderRadius: 10, padding: 15, marginBottom: 25 },
   createButton: {
     backgroundColor: "#3478f6",
     padding: 17,

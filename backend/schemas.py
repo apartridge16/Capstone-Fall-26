@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, EmailStr, Field
 
@@ -56,6 +56,8 @@ class ProgramCreate(BaseModel):
     recommended_weeks: int
     selected_weeks: int
     initial_attainability: int
+    start_date: date | None = None
+    template_id: str | None = None
 
 
 # Data that can be changed after a program has been created.
@@ -64,6 +66,7 @@ class ProgramUpdate(BaseModel):
     goal_pr: float | None = None
     selected_weeks: int | None = None
     status: str | None = None
+    start_date: date | None = None
 
 
 # Program information returned to the frontend.
@@ -77,6 +80,8 @@ class ProgramResponse(BaseModel):
     recommended_weeks: int
     selected_weeks: int
     current_week: int
+    start_date: date
+    template_id: str | None = None
     initial_attainability: int
     current_attainability: int
     status: str
@@ -135,8 +140,21 @@ class WorkoutExerciseSave(BaseModel):
     sets: list[WorkoutSetSave] = Field(default_factory=list)
 
 
+# One editable category in an individual workout.
+class WorkoutCategorySave(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    category_order: int = Field(ge=0)
+
+
+class WorkoutCategoryResponse(WorkoutCategorySave):
+    id: int
+    session_id: int
+    model_config = {"from_attributes": True}
+
+
 # Data required to save an individual workout.
 class WorkoutSessionSave(BaseModel):
+    categories: list[WorkoutCategorySave] | None = None
     workout_name: str = Field(min_length=1, max_length=100)
     primary_session: str | None = None
     exercises: list[WorkoutExerciseSave] = Field(
@@ -173,6 +191,7 @@ class WorkoutExerciseResponse(BaseModel):
 
 # Saved workout session returned to the frontend.
 class WorkoutSessionResponse(BaseModel):
+    categories: list[WorkoutCategoryResponse] = Field(default_factory=list)
     id: int
     program_id: int
     week_number: int

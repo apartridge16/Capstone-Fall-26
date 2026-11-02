@@ -29,8 +29,6 @@ type Program = {
   created_at: string;
 };
 
-const PROGRAM_LENGTHS = [6, 8, 10, 12, 14];
-
 export default function ProgramDashboard() {
   const { id } = useLocalSearchParams<{ id: string }>();
 
@@ -114,49 +112,6 @@ export default function ProgramDashboard() {
       ((editGoalPR - program.starting_pr) /
         program.starting_pr) *
       100
-    );
-  };
-
-  const calculateAttainability = () => {
-    const increase = calculateGoalIncrease();
-
-    if (increase <= 0) {
-      return 0;
-    }
-
-    // Base score decreases as the goal becomes more aggressive.
-    const baseScore =
-      95 - ((increase - 2.5) / (25 - 2.5)) * 40;
-
-    let recommendedWeeks = 14;
-
-    if (increase <= 5) {
-      recommendedWeeks = 6;
-    } else if (increase <= 10) {
-      recommendedWeeks = 8;
-    } else if (increase <= 15) {
-      recommendedWeeks = 10;
-    } else if (increase <= 20) {
-      recommendedWeeks = 12;
-    }
-
-    const weekDifference =
-      editSelectedWeeks - recommendedWeeks;
-
-    let adjustment = 0;
-
-    if (weekDifference > 0) {
-      adjustment = (weekDifference / 2) * 4;
-    } else if (weekDifference < 0) {
-      adjustment = (weekDifference / 2) * 5;
-    }
-
-    return Math.max(
-      20,
-      Math.min(
-        99,
-        Math.round(baseScore + adjustment)
-      )
     );
   };
 
@@ -396,7 +351,6 @@ export default function ProgramDashboard() {
         );
 
   const editedGoalIncrease = calculateGoalIncrease();
-  const editedAttainability = calculateAttainability();
 
   return (
     <ScrollView
@@ -499,23 +453,6 @@ export default function ProgramDashboard() {
         </Text>
       </TouchableOpacity>
 
-      {/* Allow users to return to their weekly workout schedule. */}
-      <TouchableOpacity
-        style={styles.weeklyScheduleButton}
-        onPress={() =>
-          router.push({
-            pathname: "/workout-split/[programId]",
-            params: { programId: String(program.id) },
-          })
-        }
-      >
-        <Text style={styles.weeklyScheduleText}>
-          Edit Weekly Schedule
-        </Text>
-        <Text style={styles.settingArrow}>›</Text>
-      </TouchableOpacity>
-
-
       <Text style={styles.sectionTitle}>
         Program Details
       </Text>
@@ -566,45 +503,6 @@ export default function ProgramDashboard() {
             {program.selected_weeks} weeks
           </Text>
         </View>
-
-        <View style={styles.divider} />
-
-        <View style={styles.detailRow}>
-            <Text style={styles.detailLabel}>
-                Current Attainability
-            </Text>
-
-            <Text style={styles.detailValue}>
-                {program.current_attainability}/100
-            </Text>
-            </View>
-
-            <View style={styles.divider} />
-
-            <View style={styles.detailRow}>
-            <Text style={styles.detailLabel}>
-                Initial Attainability
-        </Text>
-
-        <Text style={styles.detailValue}>
-            {program.initial_attainability}/100
-        </Text>
-        </View>
-      </View>
-
-      <Text style={styles.sectionTitle}>
-        Workout History
-      </Text>
-
-      <View style={styles.emptyHistoryCard}>
-        <Text style={styles.emptyHistoryTitle}>
-          No workouts yet
-        </Text>
-
-        <Text style={styles.emptyHistoryText}>
-          Your completed workouts will appear here as you
-          progress through the program.
-        </Text>
       </View>
 
       <Text style={styles.settingsTitle}>
@@ -657,57 +555,6 @@ export default function ProgramDashboard() {
             >
               <Text style={styles.adjustButtonText}>+</Text>
             </TouchableOpacity>
-          </View>
-
-          <Text style={styles.editLabel}>
-            Program Length
-          </Text>
-
-          <View style={styles.weekOptions}>
-            {PROGRAM_LENGTHS.map((weeks) => {
-              const disabled = weeks < program.current_week;
-
-              return (
-                <TouchableOpacity
-                  key={weeks}
-                  style={[
-                    styles.weekButton,
-                    editSelectedWeeks === weeks &&
-                      styles.weekButtonSelected,
-                    disabled &&
-                      styles.weekButtonDisabled,
-                  ]}
-                  onPress={() => {
-                    if (!disabled) {
-                      setEditSelectedWeeks(weeks);
-                    }
-                  }}
-                  disabled={disabled}
-                >
-                  <Text
-                    style={[
-                      styles.weekButtonText,
-                      editSelectedWeeks === weeks &&
-                        styles.weekButtonTextSelected,
-                      disabled &&
-                        styles.weekButtonTextDisabled,
-                    ]}
-                  >
-                    {weeks}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          <View style={styles.estimateCard}>
-            <Text style={styles.estimateLabel}>
-              Updated Estimated Attainability
-            </Text>
-
-            <Text style={styles.estimateValue}>
-              {editedAttainability}/100
-            </Text>
           </View>
 
           <TouchableOpacity
@@ -922,25 +769,6 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
 
-  // Button to reopen the weekly workout split.
-  weeklyScheduleButton: {
-    backgroundColor: "#222222",
-    borderRadius: 12,
-    paddingHorizontal: 18,
-    paddingVertical: 18,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 35,
-  },
-
-  weeklyScheduleText: {
-    color: "#ffffff",
-    fontSize: 16,
-    fontWeight: "600",
-  },
-
-
   startWorkoutText: {
     color: "#ffffff",
     fontSize: 17,
@@ -983,28 +811,6 @@ const styles = StyleSheet.create({
   divider: {
     height: 1,
     backgroundColor: "#2a2a2a",
-  },
-
-  emptyHistoryCard: {
-    backgroundColor: "#1a1a1a",
-    borderRadius: 14,
-    padding: 24,
-    alignItems: "center",
-    marginBottom: 35,
-  },
-
-  emptyHistoryTitle: {
-    color: "#cccccc",
-    fontSize: 16,
-    fontWeight: "600",
-  },
-
-  emptyHistoryText: {
-    color: "#777777",
-    fontSize: 14,
-    lineHeight: 20,
-    textAlign: "center",
-    marginTop: 6,
   },
 
   settingsTitle: {
@@ -1093,65 +899,6 @@ const styles = StyleSheet.create({
     color: "#888888",
     fontSize: 13,
     marginTop: 3,
-  },
-
-  weekOptions: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginBottom: 25,
-  },
-
-  weekButton: {
-    flex: 1,
-    marginHorizontal: 3,
-    paddingVertical: 12,
-    borderRadius: 8,
-    backgroundColor: "#2a2a2a",
-    alignItems: "center",
-  },
-
-  weekButtonSelected: {
-    backgroundColor: "#3478f6",
-  },
-
-  weekButtonDisabled: {
-    opacity: 0.3,
-  },
-
-  weekButtonText: {
-    color: "#cccccc",
-    fontSize: 14,
-    fontWeight: "600",
-  },
-
-  weekButtonTextSelected: {
-    color: "#ffffff",
-  },
-
-  weekButtonTextDisabled: {
-    color: "#777777",
-  },
-
-  estimateCard: {
-    backgroundColor: "#222222",
-    borderRadius: 10,
-    padding: 16,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 20,
-  },
-
-  estimateLabel: {
-    color: "#aaaaaa",
-    fontSize: 13,
-    flex: 1,
-  },
-
-  estimateValue: {
-    color: "#3478f6",
-    fontSize: 18,
-    fontWeight: "bold",
   },
 
   saveButton: {

@@ -2,13 +2,13 @@ import { router, useFocusEffect } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { useCallback, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View
+  ActivityIndicator,
+  Alert,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View
 } from "react-native";
 
 import { API_URL } from "../constants/api";
@@ -86,6 +86,42 @@ export default function Programs() {
     (program) => program.status === "active"
   );
 
+  const savedPrograms = programs.filter(
+    (program) => program.status === "saved" || program.status === "paused"
+  );
+
+  const openWeek = (program: Program) => {
+    router.push({ pathname: "/workout-plan/[programId]", params: { programId: String(program.id) } });
+  };
+
+  const activateProgram = async (program: Program) => {
+    try {
+      const token = await SecureStore.getItemAsync("access_token");
+      if (!token) { router.replace("/sign-in"); return; }
+      const response = await fetch(`${API_URL}/programs/${program.id}/activate`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(typeof data.detail === "string" ? data.detail : "Unable to start program.");
+      }
+      // The menu reads this ID; only update it after successful activation.
+      await SecureStore.setItemAsync("current_program_id", String(program.id));
+      openWeek(program);
+    } catch (error) {
+      Alert.alert("Error", error instanceof Error ? error.message : "Unable to start program.");
+    }
+  };
+
+  const confirmActivation = (program: Program) => {
+    const active = activePrograms.find((item) => item.id !== program.id);
+    if (!active) { void activateProgram(program); return; }
+    Alert.alert("Switch Active Program?",
+      `Starting ${program.lift} will pause ${active.lift}. Your progress will be saved.`,
+      [{ text: "Cancel", style: "cancel" },
+       { text: "Start Program", onPress: () => { void activateProgram(program); } }]);
+  };
+
   const completedPrograms = programs.filter(
     (program) => program.status === "completed"
   );
@@ -111,7 +147,7 @@ export default function Programs() {
       </View>
 
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Active Programs</Text>
+        <Text style={styles.sectionTitle}>Current Program</Text>
 
         <TouchableOpacity
           onPress={() => router.push("/new-program")}
@@ -262,6 +298,33 @@ export default function Programs() {
           );
         })
       )}
+
+      <Text style={styles.completedTitle}>Saved Programs</Text>
+      {savedPrograms.length === 0 ? (
+        <View style={styles.emptyCard}>
+          <Text style={styles.emptyText}>No saved programs.</Text>
+        </View>
+      ) : savedPrograms.map((program) => (
+        <View key={program.id} style={styles.completedCard}>
+          <Text style={styles.status}>{program.status.toUpperCase()}</Text>
+          <Text style={styles.completedLift}>{program.lift}</Text>
+          <Text style={styles.completedGoal}>
+            {program.starting_pr} lb → {program.goal_pr} lb · Week {program.current_week} of {program.selected_weeks}
+          </Text>
+          <View style={{ flexDirection: "row", gap: 16, marginTop: 16 }}>
+            <TouchableOpacity onPress={() => confirmActivation(program)}
+              style={{ backgroundColor: "#3478f6", padding: 12, borderRadius: 8, flex: 1, alignItems: "center" }}>
+              <Text style={{ color: "#fff", fontWeight: "bold" }}>
+                {program.status === "paused" ? "Resume Program" : "Start Program"}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => router.push({ pathname: "/program/[id]", params: { id: String(program.id) } })}
+              style={{ padding: 12, borderRadius: 8, backgroundColor: "#333" }}>
+              <Text style={{ color: "#fff" }}>View / Edit</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ))}
 
       <Text style={styles.completedTitle}>
         Completed Programs

@@ -1,6 +1,6 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import (JSON, Boolean, CheckConstraint, DateTime, Float,
+from sqlalchemy import (JSON, Boolean, CheckConstraint, Date, DateTime, Float,
                         ForeignKey, Integer, String, UniqueConstraint)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -83,6 +83,14 @@ class Program(Base):
         nullable=False,
     )
 
+    # Calendar date the program begins; week 1 contains this date.
+    start_date: Mapped[date] = mapped_column(
+        Date, default=lambda: datetime.now(timezone.utc).date(), nullable=False
+    )
+
+    # Versioned program template; null indicates a legacy custom-length program.
+    template_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     current_week: Mapped[int] = mapped_column(
         Integer,
         default=1,
@@ -101,7 +109,7 @@ class Program(Base):
 
     status: Mapped[str] = mapped_column(
         String(20),
-        default="active",
+        default="saved",
         nullable=False,
     )
 
@@ -251,6 +259,11 @@ class WorkoutSession(Base):
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
+    )
+
+    categories: Mapped[list["WorkoutCategory"]] = relationship(
+        "WorkoutCategory", cascade="all, delete-orphan",
+        order_by="WorkoutCategory.category_order",
     )
 
     exercises: Mapped[list["WorkoutExercise"]] = relationship(
@@ -403,3 +416,20 @@ class WorkoutSet(Base):
         "WorkoutExercise",
         back_populates="sets",
     )
+
+
+# Persist editable category names, including categories without exercises.
+class WorkoutCategory(Base):
+    __tablename__ = "workout_categories"
+
+    __table_args__ = (
+        UniqueConstraint("session_id", "category_order",
+                         name="uq_workout_category_order"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("workout_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    category_order: Mapped[int] = mapped_column(Integer, nullable=False)

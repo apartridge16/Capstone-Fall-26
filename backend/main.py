@@ -3,15 +3,15 @@ from datetime import datetime, timezone
 from auth import create_access_token, hash_password, verify_password
 from database import SessionLocal, engine, test_connection
 from dependencies import get_current_user
-from fastapi import Depends, FastAPI, HTTPException
-from models import (Base, Program, User, WorkoutDay, WorkoutExercise,
-                    WorkoutSession, WorkoutSet)
+from fastapi import Depends, FastAPI, HTTPException, Response
+from models import (Base, Program, User, WorkoutCategory, WorkoutDay,
+                    WorkoutExercise, WorkoutSession, WorkoutSet)
 from schemas import (AccountDelete, AccountUpdate, ProgramCreate,
                      ProgramResponse, ProgramUpdate, TokenResponse, UserCreate,
-                     UserLogin, UserResponse, WorkoutDayResponse,
-                     WorkoutSessionResponse, WorkoutSessionSave,
-                     WorkoutSplitSave)
-from sqlalchemy import select
+                     UserLogin, UserResponse, WorkoutCategorySave,
+                     WorkoutDayResponse, WorkoutSessionResponse,
+                     WorkoutSessionSave, WorkoutSplitSave)
+from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
 # Create the FastAPI application.
@@ -206,9 +206,21 @@ def create_program(
     program_data: ProgramCreate,
     current_user: User = Depends(get_current_user),
 ):
+    # Only the 12-week template is available for new programs.
+    # Legacy clients without a template ID are still accepted as 12-week programs.
+    if program_data.template_id not in (None, "strength_12_week_v1"):
+        raise HTTPException(
+            status_code=400, detail="Unsupported program template")
+    if program_data.selected_weeks != 12 or program_data.recommended_weeks != 12:
+        raise HTTPException(
+            status_code=400, detail="New programs must use the 12-week template")
+
     with SessionLocal() as database:
         new_program = Program(
             user_id=current_user.id,
+            template_id="strength_12_week_v1",
+            start_date=program_data.start_date or datetime.now(
+                timezone.utc).date(),
             lift=program_data.lift,
             starting_pr=program_data.starting_pr,
             goal_pr=program_data.goal_pr,
@@ -217,6 +229,7 @@ def create_program(
             selected_weeks=program_data.selected_weeks,
             initial_attainability=program_data.initial_attainability,
             current_attainability=program_data.initial_attainability,
+            status="saved",
         )
 
         database.add(new_program)
@@ -239,6 +252,53 @@ def get_programs(
         ).all()
 
         return programs
+
+
+# Return the single active program, if one exists.
+@app.get("/programs/active", response_model=ProgramResponse | None)
+def get_active_program(current_user: User = Depends(get_current_user)):
+    with SessionLocal() as database:
+        return database.scalar(select(Program).where(
+            Program.user_id == current_user.id,
+            Program.status == "active",
+        ))
+
+
+# Start or resume a saved program and pause the previously active one.
+@app.post("/programs/{program_id}/activate", response_model=ProgramResponse)
+def activate_program(program_id: int, current_user: User = Depends(get_current_user)):
+    with SessionLocal() as database:
+        # Lock the account row to serialize switches for this user.
+        database.scalar(select(User).where(
+            User.id == current_user.id).with_for_update())
+        program = database.scalar(select(Program).where(
+            Program.id == program_id, Program.user_id == current_user.id,
+        ))
+        if program is None:
+            raise HTTPException(status_code=404, detail="Program not found")
+        if program.status == "completed":
+            raise HTTPException(
+                status_code=409, detail="Completed programs cannot be resumed")
+        if program.status not in ("saved", "paused", "active"):
+            raise HTTPException(
+                status_code=409, detail="Program has an unsupported status")
+        # A program must have a completed weekly schedule before it can start.
+        scheduled_days = database.scalars(select(WorkoutDay).where(
+            WorkoutDay.program_id == program.id,
+        )).all()
+        if len(scheduled_days) != 7:
+            raise HTTPException(
+                status_code=409, detail="Save the weekly schedule before starting this program")
+        for other in database.scalars(select(Program).where(
+            Program.user_id == current_user.id,
+            Program.status == "active",
+            Program.id != program.id,
+        )).all():
+            other.status = "paused"
+        program.status = "active"
+        database.commit()
+        database.refresh(program)
+        return program
 
 
 # Get one program for the currently signed-in user.
@@ -286,6 +346,10 @@ def update_program(
                 detail="Program not found",
             )
 
+        # Allow changing the calendar start without altering workout logs.
+        if program_data.start_date is not None:
+            program.start_date = program_data.start_date
+
         # Update the goal PR if a new goal was provided.
         if program_data.goal_pr is not None:
             if program_data.goal_pr <= program.starting_pr:
@@ -312,6 +376,13 @@ def update_program(
                 1,
             )
 
+        # Template programs have a fixed duration; legacy programs keep existing behavior.
+        if (program.template_id == "strength_12_week_v1"
+                and program_data.selected_weeks is not None
+                and program_data.selected_weeks != 12):
+            raise HTTPException(
+                status_code=400, detail="12-week template duration cannot be changed")
+
         # Update the program length if a new length was provided.
         if program_data.selected_weeks is not None:
             allowed_weeks = [6, 8, 10, 12, 14]
@@ -333,12 +404,12 @@ def update_program(
 
         # Update the program status if a new status was provided.
         if program_data.status is not None:
-            allowed_statuses = ["active", "completed"]
+            allowed_statuses = ["completed"]
 
             if program_data.status not in allowed_statuses:
                 raise HTTPException(
                     status_code=400,
-                    detail="Program status must be active or completed",
+                    detail="Use Start/Resume to activate programs; only completed is allowed here",
                 )
 
             program.status = program_data.status
@@ -391,7 +462,8 @@ def update_program(
 
         # Save the updated attainability separately from the
         # original attainability recorded when the program was created.
-        program.current_attainability = calculated_attainability
+        program.current_attainability = (0 if program.template_id == "strength_12_week_v1"
+                                         else calculated_attainability)
 
         database.commit()
         database.refresh(program)
@@ -613,6 +685,154 @@ def delete_workout_split(
         }
 
 
+# Read the latest completed matching primary session from an earlier week.
+# This endpoint never changes workout history.
+@app.get("/programs/{program_id}/weeks/{week}/progression-source/{session_letter}")
+def get_progression_source(
+    program_id: int,
+    week: int,
+    session_letter: str,
+    current_user: User = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        program = database.scalar(select(Program).where(
+            Program.id == program_id, Program.user_id == current_user.id))
+        if program is None:
+            raise HTTPException(status_code=404, detail="Program not found")
+        if program.template_id != "strength_12_week_v1":
+            raise HTTPException(
+                status_code=400, detail="Progression requires a 12-week template")
+        if not 1 <= week <= program.selected_weeks or session_letter not in ("A", "B", "C"):
+            raise HTTPException(
+                status_code=400, detail="Invalid week or session")
+
+        sessions = database.scalars(select(WorkoutSession).options(
+            selectinload(WorkoutSession.exercises).selectinload(
+                WorkoutExercise.sets)
+        ).where(
+            WorkoutSession.program_id == program_id,
+            WorkoutSession.week_number < week,
+            WorkoutSession.primary_session == session_letter,
+            WorkoutSession.status == "completed",
+        ).order_by(WorkoutSession.week_number.desc(), WorkoutSession.completed_at.desc())).all()
+
+        # Do not fall back to an older session if the latest completed one
+        # has incomplete primary-lift data. This avoids masking poor sessions.
+        if not sessions:
+            return {"source": None}
+        source = sessions[0]
+        primary = next((ex for ex in source.exercises if ex.is_primary), None)
+        if primary is None or primary.exercise_name.strip().lower() != program.lift.strip().lower():
+            return {"source": None}
+        sets = sorted((s for s in primary.sets if s.set_type == "working"),
+                      key=lambda s: s.set_order)
+        if len(sets) != 3 or any(not s.completed or s.weight is None or
+                                 s.weight <= 0 or s.reps is None or s.reps <= 0 or
+                                 s.rir is None for s in sets):
+            return {"source": None}
+        return {"source": {
+            "week": source.week_number,
+            "session": source.primary_session,
+            "sets": [{"weight": s.weight, "reps": s.reps, "rir": s.rir} for s in sets],
+        }}
+
+
+# All 12-week primary-lift prescriptions are owned by the backend.
+_PRIMARY_PRESCRIPTIONS = {
+    "foundation": {"A": (5, .725), "B": (8, .625), "C": (6, .675)},
+    "strength": {"A": (4, .80), "B": (6, .70), "C": (5, .75)},
+    "intensification": {"A": (3, .85), "B": (4, .775), "C": (3, .825)},
+    "taper": {"A": (3, .60), "B": (2, .50)},
+}
+
+
+def _prescription(week, letter):
+    phase = "foundation" if week <= 4 else "strength" if week <= 8 else "intensification" if week <= 11 else "taper"
+    return _PRIMARY_PRESCRIPTIONS[phase].get(letter)
+
+
+def _round_five(value):
+    return max(5, int(value / 5 + .5) * 5)
+
+
+def _next_weight(weight, actual_rir, target_rir):
+    gap = actual_rir - target_rir
+    magnitude = abs(gap)
+    percentage = 0 if magnitude < .5 else (
+        5 if magnitude >= 2.5 else 3 if magnitude >= 1.5 else 1.5)
+    if gap < 0:
+        percentage = -percentage
+    return _round_five(weight * (1 + percentage / 100))
+
+
+def _primary_sets(start_weight, reps):
+    warmups = [(_round_five(start_weight * factor), count)
+               for factor, count in ((.4, 8), (.6, 5), (.8, 3))]
+    return [("warmup", w, r) for w, r in warmups] + [("working", start_weight, reps)] * 3
+
+
+def _create_primary_workout(database, program, week, day, scheduled):
+    prescription = _prescription(week, scheduled.primary_session)
+    if prescription is None:
+        return None  # Week 12 C is an optional assessment.
+    adjustment = .95 if "deadlift" in program.lift.lower() else 1
+    start_weight = _round_five(
+        program.starting_pr * prescription[1] * adjustment)
+    session = WorkoutSession(program_id=program.id, week_number=week, day_of_week=day,
+                             workout_name=scheduled.workout_name, primary_session=scheduled.primary_session,
+                             status="in_progress")
+    database.add(session)
+    database.flush()
+    for index, name in enumerate(("Primary Lift", "Secondary Lifts", "Accessory Work", "Additional Muscle Groups")):
+        database.add(WorkoutCategory(session_id=session.id,
+                     name=name, category_order=index))
+    primary = WorkoutExercise(session_id=session.id, exercise_id=program.lift.lower().replace(" ", "-"),
+                              exercise_name=program.lift, muscle_group="Primary", category_name="Primary Lift",
+                              exercise_order=0, is_primary=True)
+    database.add(primary)
+    database.flush()
+    for index, (kind, weight, reps) in enumerate(_primary_sets(start_weight, prescription[0])):
+        database.add(WorkoutSet(workout_exercise_id=primary.id, set_order=index,
+                                set_type=kind, weight=weight, reps=reps, rir=None, completed=False))
+    database.flush()
+    return session
+
+
+def _validated_primary_sets(submitted, existing, week, letter):
+    """Ignore client-supplied primary weights/reps; calculate them from stored prescription."""
+    prescription = _prescription(week, letter)
+    if prescription is None:
+        return submitted
+    ordered = sorted(submitted, key=lambda item: item.set_order)
+    previous = sorted(existing, key=lambda item: item.set_order)
+    if len(ordered) != 6 or len(previous) != 6:
+        raise HTTPException(
+            400, "The primary lift must have 3 warm-up and 3 working sets")
+    if [item.set_type for item in ordered] != ["warmup"] * 3 + ["working"] * 3:
+        raise HTTPException(400, "Invalid primary-lift set structure")
+    if [item.set_type for item in previous] != ["warmup"] * 3 + ["working"] * 3:
+        raise HTTPException(400, "Saved primary-lift prescription is invalid")
+    target_rir = 3 if week <= 4 else 2 if week <= 11 else 4
+    # Warm-up prescription remains unchanged; working loads follow completed RIR in order.
+    for index in range(3):
+        ordered[index].weight = previous[index].weight
+        ordered[index].reps = previous[index].reps
+        ordered[index].rir = None
+    weight = previous[3].weight
+    if weight is None or weight <= 0:
+        raise HTTPException(400, "Missing saved primary-lift starting weight")
+    for index in range(3, 6):
+        item = ordered[index]
+        item.weight = weight
+        item.reps = prescription[0]
+        if item.completed:
+            if item.rir is None:
+                raise HTTPException(
+                    400, "Completed primary working sets require RIR")
+            weight = _next_weight(weight, item.rir, target_rir)
+    return ordered
+
+
 # Load a previously saved workout for a specific week and day.
 @app.get(
     "/programs/{program_id}/weeks/{week}/days/{day}/workout",
@@ -656,6 +876,7 @@ def get_individual_workout(
         session = database.scalar(
             select(WorkoutSession)
             .options(
+                selectinload(WorkoutSession.categories),
                 selectinload(WorkoutSession.exercises)
                 .selectinload(WorkoutExercise.sets)
             )
@@ -666,13 +887,118 @@ def get_individual_workout(
             )
         )
 
+        if session is None and program.template_id == "strength_12_week_v1":
+            scheduled = database.scalar(select(WorkoutDay).where(
+                WorkoutDay.program_id == program.id, WorkoutDay.day_of_week == day))
+            if scheduled is not None and scheduled.primary_session in ("A", "B", "C"):
+                created = _create_primary_workout(
+                    database, program, week, day, scheduled)
+                if created is not None:
+                    database.commit()
+                    session = database.scalar(select(WorkoutSession).options(
+                        selectinload(WorkoutSession.categories),
+                        selectinload(WorkoutSession.exercises).selectinload(
+                            WorkoutExercise.sets),
+                    ).where(WorkoutSession.id == created.id))
+
         if session is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Workout not found",
-            )
+            raise HTTPException(status_code=404, detail="Workout not found")
 
         return session
+
+
+# Copy the current workout structure to matching days in later weeks.
+# Existing completed workouts or workouts with recorded data are never changed.
+@app.post("/programs/{program_id}/weeks/{week}/days/{day}/workout/apply-future")
+def apply_workout_structure_to_future(
+    program_id: int,
+    week: int,
+    day: int,
+    current_user: User = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        program = database.scalar(select(Program).where(
+            Program.id == program_id, Program.user_id == current_user.id
+        ))
+        if program is None:
+            raise HTTPException(status_code=404, detail="Program not found")
+        if not 1 <= week <= program.selected_weeks or not 0 <= day <= 6:
+            raise HTTPException(status_code=400, detail="Invalid week or day")
+
+        source = database.scalar(select(WorkoutSession).options(
+            selectinload(WorkoutSession.categories),
+            selectinload(WorkoutSession.exercises).selectinload(
+                WorkoutExercise.sets)
+        ).where(WorkoutSession.program_id == program_id,
+                WorkoutSession.week_number == week,
+                WorkoutSession.day_of_week == day))
+        if source is None:
+            raise HTTPException(
+                status_code=404, detail="Save this workout first")
+
+        # Category names and exercise selection are templates; set entries are not.
+        source_categories = sorted(
+            source.categories, key=lambda c: c.category_order)
+        if not source_categories:
+            raise HTTPException(
+                status_code=400, detail="Workout has no saved categories")
+
+        applied, skipped = [], []
+        for future_week in range(week + 1, program.selected_weeks + 1):
+            target = database.scalar(select(WorkoutSession).options(
+                selectinload(WorkoutSession.exercises).selectinload(
+                    WorkoutExercise.sets)
+            ).where(WorkoutSession.program_id == program_id,
+                    WorkoutSession.week_number == future_week,
+                    WorkoutSession.day_of_week == day))
+            if target is not None:
+                # Never replace a finished workout or one with any entered set values.
+                has_logs = any(
+                    st.completed or st.weight is not None or st.reps is not None or st.rir is not None
+                    for ex in target.exercises for st in ex.sets
+                )
+                if target.status == "completed" or has_logs:
+                    skipped.append(future_week)
+                    continue
+                for ex in list(target.exercises):
+                    database.delete(ex)
+                for cat in database.scalars(select(WorkoutCategory).where(
+                    WorkoutCategory.session_id == target.id
+                )).all():
+                    database.delete(cat)
+                database.flush()
+            else:
+                target = WorkoutSession(
+                    program_id=program_id, week_number=future_week, day_of_week=day,
+                    workout_name=source.workout_name,
+                    primary_session=source.primary_session, status="in_progress"
+                )
+                database.add(target)
+                database.flush()
+
+            for cat in source_categories:
+                database.add(WorkoutCategory(
+                    session_id=target.id, name=cat.name, category_order=cat.category_order
+                ))
+            for ex in sorted(source.exercises, key=lambda item: item.exercise_order):
+                copy_ex = WorkoutExercise(
+                    session_id=target.id, exercise_id=ex.exercise_id,
+                    exercise_name=ex.exercise_name, muscle_group=ex.muscle_group,
+                    category_name=ex.category_name, exercise_order=ex.exercise_order,
+                    is_primary=ex.is_primary
+                )
+                database.add(copy_ex)
+                database.flush()
+                # Future weeks start with fresh, uncompleted sets, not recorded values.
+                for st in sorted(ex.sets, key=lambda item: item.set_order):
+                    database.add(WorkoutSet(
+                        workout_exercise_id=copy_ex.id, set_order=st.set_order,
+                        set_type=st.set_type, weight=None, reps=None, rir=None,
+                        completed=False
+                    ))
+            applied.append(future_week)
+        database.commit()
+        return {"applied_weeks": applied, "skipped_weeks": skipped}
 
 
 # Create or update a workout and its exercise logs.
@@ -757,6 +1083,22 @@ def save_individual_workout(
                 detail="Non-primary workouts cannot contain a primary lift",
             )
 
+        # Legacy clients may omit categories; preserve their existing categories.
+        if workout_data.categories is not None:
+            names = [category.name.strip()
+                     for category in workout_data.categories]
+            orders = [
+                category.category_order for category in workout_data.categories]
+            if not names or any(not name for name in names):
+                raise HTTPException(
+                    status_code=400, detail="At least one named category is required")
+            if len(set(names)) != len(names) or len(set(orders)) != len(orders):
+                raise HTTPException(
+                    status_code=400, detail="Category names and order must be unique")
+            if any(exercise.category_name not in names for exercise in workout_data.exercises):
+                raise HTTPException(
+                    status_code=400, detail="Exercise references an unknown category")
+
         for exercise in workout_data.exercises:
             set_orders = [item.set_order for item in exercise.sets]
 
@@ -801,14 +1143,26 @@ def save_individual_workout(
             )
         )
 
-        if session is not None:
-            # Completed workouts must remain unchanged.
-            if session.status == "completed":
+        if program.template_id == "strength_12_week_v1" and workout_data.primary_session in ("A", "B", "C") and _prescription(week, workout_data.primary_session):
+            if session is None:
                 raise HTTPException(
-                    status_code=409,
-                    detail="Completed workouts cannot be edited",
-                )
+                    409, "Open the workout first to initialize its backend prescription")
+            saved_primary = database.scalar(select(WorkoutExercise).options(
+                selectinload(WorkoutExercise.sets)).where(
+                WorkoutExercise.session_id == session.id, WorkoutExercise.is_primary == True))
+            if saved_primary is None:
+                raise HTTPException(
+                    409, "Backend primary-lift prescription missing; recreate this test workout")
+            primary_data = primary_exercises[0]
+            if primary_data.exercise_name.lower() != program.lift.lower():
+                raise HTTPException(
+                    400, "The primary exercise must match the program lift")
+            primary_data.sets = _validated_primary_sets(
+                primary_data.sets, saved_primary.sets, week, workout_data.primary_session)
 
+        if session is not None:
+            # Allow editing both in-progress and completed workouts.
+            # Keep the existing completion status and timestamp.
             session.workout_name = workout_data.workout_name
             session.primary_session = workout_data.primary_session
 
@@ -847,6 +1201,21 @@ def save_individual_workout(
             database.add(session)
             database.flush()
 
+        # Replace category definitions only when supplied by the client.
+        if workout_data.categories is not None:
+            previous_categories = database.scalars(
+                select(WorkoutCategory).where(
+                    WorkoutCategory.session_id == session.id)
+            ).all()
+            for category in previous_categories:
+                database.delete(category)
+            database.flush()
+            for category in workout_data.categories:
+                database.add(WorkoutCategory(
+                    session_id=session.id, name=category.name.strip(),
+                    category_order=category.category_order,
+                ))
+
         # Save the exercises and their individual sets.
         for exercise_data in workout_data.exercises:
             exercise = WorkoutExercise(
@@ -881,6 +1250,7 @@ def save_individual_workout(
         saved_session = database.scalar(
             select(WorkoutSession)
             .options(
+                selectinload(WorkoutSession.categories),
                 selectinload(WorkoutSession.exercises)
                 .selectinload(WorkoutExercise.sets)
             )
@@ -888,6 +1258,87 @@ def save_individual_workout(
         )
 
         return saved_session
+
+
+def _populate_next_primary(database, program, session, week, day):
+    """Update only untouched next-week primary sets; never alter logged workouts."""
+    if program.template_id != "strength_12_week_v1" or week >= program.selected_weeks:
+        return "skipped"
+    letter = session.primary_session
+    current = _prescription(week, letter) if letter in (
+        "A", "B", "C") else None
+    upcoming = _prescription(
+        week + 1, letter) if letter in ("A", "B", "C") else None
+    if not current or not upcoming:  # Week 12 C is an optional assessment.
+        return "skipped"
+    primary = next((e for e in session.exercises if e.is_primary and e.exercise_name.lower(
+    ) == program.lift.lower()), None)
+    if primary is None:
+        return "skipped"
+    working = sorted((st for st in primary.sets if st.set_type ==
+                     "working"), key=lambda st: st.set_order)
+    if len(working) != 3 or any(not st.completed or st.weight is None or st.weight <= 0 or
+                                st.reps is None or st.reps <= 0 or st.rir is None for st in working):
+        raise HTTPException(
+            400, "Complete all three primary working sets with RIR before finishing")
+    # The final working set reflects the latest intra-workout RIR adjustment.
+    last = working[-1]
+    target_rir = 3 if week <= 4 else 2 if week <= 11 else 4
+    adjusted = _next_weight(last.weight, last.rir, target_rir)
+    # Carry the performance-adjusted weight into the next phase, respecting its
+    # intended intensity change. Avoid extrapolating a max attempt in week 12.
+    next_weight = max(5, round(adjusted * upcoming[1] / current[1] / 5) * 5)
+    next_day = database.scalar(select(WorkoutDay).where(
+        WorkoutDay.program_id == program.id, WorkoutDay.day_of_week == day))
+    if next_day is None or next_day.primary_session != letter:
+        return "skipped"
+    target = database.scalar(select(WorkoutSession).options(
+        selectinload(WorkoutSession.exercises).selectinload(
+            WorkoutExercise.sets),
+        selectinload(WorkoutSession.categories),
+    ).where(WorkoutSession.program_id == program.id,
+            WorkoutSession.week_number == week + 1,
+            WorkoutSession.day_of_week == day))
+    if target is not None:
+        if target.status == "completed":
+            return "skipped"
+        # Preserve any manually logged sets, even in accessory exercises.
+        if any(st.completed or st.rir is not None for e in target.exercises for st in e.sets):
+            return "skipped"
+        target_primary = next(
+            (e for e in target.exercises if e.is_primary), None)
+        if target_primary is None:
+            # Preserve an existing workout with an unexpected structure.
+            return "skipped"
+        if target_primary.exercise_name.lower() != program.lift.lower():
+            return "skipped"
+        for old_set in list(target_primary.sets):
+            database.delete(old_set)
+        database.flush()
+    else:
+        target = WorkoutSession(program_id=program.id, week_number=week + 1,
+                                day_of_week=day, workout_name=next_day.workout_name,
+                                primary_session=letter, status="in_progress")
+        database.add(target)
+        database.flush()
+        for category_order, category_name in enumerate((
+            "Primary Lift", "Secondary Lifts", "Accessory Work", "Additional Muscle Groups"
+        )):
+            database.add(WorkoutCategory(session_id=target.id,
+                                         name=category_name, category_order=category_order))
+        target_primary = WorkoutExercise(session_id=target.id,
+                                         exercise_id=primary.exercise_id, exercise_name=primary.exercise_name,
+                                         muscle_group=primary.muscle_group, category_name="Primary Lift",
+                                         exercise_order=0, is_primary=True)
+        database.add(target_primary)
+        database.flush()
+    warmups = [(round(next_weight * factor / 5) * 5, reps)
+               for factor, reps in ((.4, 8), (.6, 5), (.8, 3))]
+    for index, (weight, reps) in enumerate(warmups + [(next_weight, upcoming[0])] * 3):
+        database.add(WorkoutSet(workout_exercise_id=target_primary.id,
+                                set_order=index, set_type="warmup" if index < 3 else "working",
+                                weight=weight, reps=reps, rir=None, completed=False))
+    return "applied"
 
 
 # Finish a workout and preserve its exercise history.
@@ -899,6 +1350,7 @@ def complete_individual_workout(
     program_id: int,
     week: int,
     day: int,
+    response: Response,
     current_user: User = Depends(get_current_user),
 ):
     with SessionLocal() as database:
@@ -933,6 +1385,7 @@ def complete_individual_workout(
         session = database.scalar(
             select(WorkoutSession)
             .options(
+                selectinload(WorkoutSession.categories),
                 selectinload(WorkoutSession.exercises)
                 .selectinload(WorkoutExercise.sets)
             )
@@ -978,16 +1431,29 @@ def complete_individual_workout(
                 detail="Complete at least one working set before finishing the workout",
             )
 
+        if program.template_id == "strength_12_week_v1" and session.primary_session in ("A", "B", "C") and _prescription(week, session.primary_session):
+            primary = next(
+                (e for e in session.exercises if e.is_primary), None)
+            working = [st for st in primary.sets if st.set_type ==
+                       "working"] if primary else []
+            if len(working) != 3 or not all(st.completed and st.rir is not None for st in working):
+                raise HTTPException(
+                    400, "Complete all three primary working sets before finishing")
+
         # Mark the workout as completed and record the timestamp.
         session.status = "completed"
         session.completed_at = datetime.now(timezone.utc)
 
+        progression_status = _populate_next_primary(
+            database, program, session, week, day)
+        response.headers["X-Progression-Status"] = progression_status or "skipped"
         database.commit()
 
         # Return the completed workout with all exercises and sets.
         completed_session = database.scalar(
             select(WorkoutSession)
             .options(
+                selectinload(WorkoutSession.categories),
                 selectinload(WorkoutSession.exercises)
                 .selectinload(WorkoutExercise.sets)
             )
@@ -995,3 +1461,63 @@ def complete_individual_workout(
         )
 
         return completed_session
+
+
+# Reopen a completed workout without deleting its exercise history.
+@app.post(
+    "/programs/{program_id}/weeks/{week}/days/{day}/workout/reopen",
+    response_model=WorkoutSessionResponse,
+)
+def reopen_individual_workout(
+    program_id: int,
+    week: int,
+    day: int,
+    current_user: User = Depends(get_current_user),
+):
+    with SessionLocal() as database:
+        program = database.scalar(
+            select(Program).where(
+                Program.id == program_id,
+                Program.user_id == current_user.id,
+            )
+        )
+
+        if program is None:
+            raise HTTPException(status_code=404, detail="Program not found")
+
+        if week < 1 or week > program.selected_weeks:
+            raise HTTPException(status_code=400, detail="Invalid program week")
+
+        if day < 0 or day > 6:
+            raise HTTPException(status_code=400, detail="Invalid workout day")
+
+        session = database.scalar(
+            select(WorkoutSession)
+            .options(
+                selectinload(WorkoutSession.categories),
+                selectinload(WorkoutSession.exercises)
+                .selectinload(WorkoutExercise.sets)
+            )
+            .where(
+                WorkoutSession.program_id == program_id,
+                WorkoutSession.week_number == week,
+                WorkoutSession.day_of_week == day,
+            )
+        )
+
+        if session is None:
+            raise HTTPException(status_code=404, detail="Workout not found")
+
+        if session.status != "completed":
+            raise HTTPException(
+                status_code=409,
+                detail="Workout is not completed",
+            )
+
+        session.status = "in_progress"
+        session.completed_at = None
+
+        database.commit()
+        database.refresh(session)
+
+        return session
