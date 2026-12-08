@@ -49,7 +49,7 @@ const DEFAULT_CATEGORY_NAMES = [
   "Primary Lift",
   "Secondary Lifts",
   "Accessory Work",
-  "Additional Muscle Groups",
+  "Additional Exercises",
 ];
 
 // Create a category with a unique ID.
@@ -292,14 +292,19 @@ export default function IndividualWorkout() {
             setWorkoutStatus(savedWorkout.status);
 
             // Restore the saved categories and their original order.
-            const categoryNames = savedWorkout.categories?.length
+            const savedCategoryNames = savedWorkout.categories?.length
               ? [...savedWorkout.categories].sort((a, b) => a.category_order - b.category_order).map(c => c.name)
-              : Array.from(new Set([...DEFAULT_CATEGORY_NAMES, ...savedWorkout.exercises.map(e => e.category_name)]));
+              : Array.from(new Set([...DEFAULT_CATEGORY_NAMES.map(name => name === "Additional Exercises" && savedWorkout.exercises.some(e => e.category_name === "Additional Muscle Groups") ? "Additional Muscle Groups" : name), ...savedWorkout.exercises.map(e => e.category_name)]));
+            // Rename the old default without merging separately named categories.
+            const renameAdditional = !savedCategoryNames.includes("Additional Exercises") &&
+              !savedWorkout.exercises.some(e => e.category_name === "Additional Exercises");
+            const categoryName = (name: string) => renameAdditional && name === "Additional Muscle Groups" ? "Additional Exercises" : name;
+            const categoryNames = savedCategoryNames.map(categoryName);
             const restored = categoryNames.map(name => newCategory(name));
             for (const exercise of [...savedWorkout.exercises].sort((a,b) => a.exercise_order - b.exercise_order)) {
-              let target = restored.find(c => c.name === exercise.category_name);
+              let target = restored.find(c => c.name === categoryName(exercise.category_name));
               if (!target) {
-                target = newCategory(exercise.category_name);
+                target = newCategory(categoryName(exercise.category_name));
                 restored.push(target);
               }
               target.exercises.push(newEntry({
@@ -494,9 +499,16 @@ export default function IndividualWorkout() {
     markDirty(true);
   }
 
+  // Only non-primary days can receive exercise suggestions for the primary category.
+  function canRecommend(category: WorkoutCategory) {
+    return category.name === "Secondary Lifts" || category.name === "Accessory Work" ||
+      (category.name === "Primary Lift" && workoutDay?.primary_session === null &&
+        !category.exercises.some(entry => entry.isTargetLift));
+  }
+
   // Recommend exercises for this workout without changing any saved exercises.
   function openRecommendations(category: WorkoutCategory) {
-    if (!workoutDay || (category.name !== "Secondary Lifts" && category.name !== "Accessory Work")) return;
+    if (!workoutDay || !canRecommend(category)) return;
     const existingIds = categories.flatMap(item => item.exercises.map(entry => entry.exercise.id));
     const results = getCoachRecommendations({
       muscleGroups: workoutDay.muscle_groups,
@@ -515,7 +527,7 @@ export default function IndividualWorkout() {
   function regenerateRecommendations() {
     if (!workoutDay || !recommendationCategoryId) return;
     const category = categories.find(item => item.id === recommendationCategoryId);
-    if (!category || (category.name !== "Secondary Lifts" && category.name !== "Accessory Work")) return;
+    if (!category || !canRecommend(category)) return;
     const existingIds = categories.flatMap(item => item.exercises.map(entry => entry.exercise.id));
     const options = {
       muscleGroups: workoutDay.muscle_groups,
@@ -971,7 +983,7 @@ export default function IndividualWorkout() {
                 )}
               </View>
             ))}
-            {(category.name === "Secondary Lifts" || category.name === "Accessory Work") && (
+            {canRecommend(category) && (
               <TouchableOpacity style={styles.recommendButton} onPress={() => openRecommendations(category)}>
                 <Text style={styles.recommendButtonText}>Recommend Exercises</Text>
               </TouchableOpacity>

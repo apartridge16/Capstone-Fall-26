@@ -3,7 +3,7 @@
 import { Exercise, EXERCISE_LIBRARY } from "./exerciseLibrary";
 
 // Recommendation categories and training phases.
-export type CoachCategory = "Secondary Lifts" | "Accessory Work";
+export type CoachCategory = "Primary Lift" | "Secondary Lifts" | "Accessory Work";
 export type TrainingPhase = "foundation" | "strength" | "intensification" | "taper";
 
 export type CoachRecommendation = {
@@ -240,6 +240,15 @@ const EXERCISE_ROLES: Record<string, ExerciseRole> = {
     "sumo-goblet-squat": "secondary",
 };
 
+// Prefer major lifts for the primary category without changing secondary recommendations.
+const PRIMARY_EXERCISES = new Set([
+    "barbell-bench-press", "barbell-back-squat", "conventional-deadlift",
+    "sumo-deadlift", "front-squat", "leg-press", "romanian-deadlift",
+    "pull-up", "barbell-row", "lat-pulldown", "overhead-press",
+    "dumbbell-shoulder-press", "close-grip-bench-press", "barbell-curl",
+    "dumbbell-curl", "cable-crunch", "hanging-leg-raise",
+]);
+
 // Set and rep targets change based on the current training phase.
 // Secondary and accessory weights are left blank until the user logs them.
 const PHASE_TARGETS: Record<TrainingPhase, Record<ExerciseRole, { sets: number; reps: number }>> = {
@@ -282,7 +291,7 @@ export function getCoachRecommendations(options: RecommendationOptions): CoachRe
     } = options;
 
     // Get the set and rep targets for the selected category and phase.
-    const role: ExerciseRole = category === "Secondary Lifts" ? "secondary" : "accessory";
+    const role: ExerciseRole = category === "Accessory Work" ? "accessory" : "secondary";
     const target = PHASE_TARGETS[getTrainingPhase(week)][role];
     const excluded = new Set([...existingExerciseIds, ...excludedExerciseIds]);
     // Older workout splits may still store Quads, Hamstrings, or Glutes.
@@ -300,9 +309,22 @@ export function getCoachRecommendations(options: RecommendationOptions): CoachRe
     const candidates = EXERCISE_LIBRARY.filter(
         (exercise) => groups.has(exercise.muscleGroup)
             && (!legFocus || exercise.muscleGroup !== "Legs" || exercise.legFocus === legFocus)
-            && (EXERCISE_ROLES[exercise.id] ?? "accessory") === role
+            && (category === "Primary Lift"
+                ? PRIMARY_EXERCISES.has(exercise.id) || EXERCISE_ROLES[exercise.id] === "secondary"
+                : (EXERCISE_ROLES[exercise.id] ?? "accessory") === role)
             && !excluded.has(exercise.id)
     );
+
+    if (category === "Primary Lift") {
+        // Fall back to other scheduled exercises for isolation-focused days.
+        if (!candidates.length) {
+            candidates.push(...EXERCISE_LIBRARY.filter(exercise =>
+                groups.has(exercise.muscleGroup) && !excluded.has(exercise.id) &&
+                (!legFocus || exercise.muscleGroup !== "Legs" || exercise.legFocus === legFocus)
+            ));
+        }
+        candidates.sort((a, b) => Number(PRIMARY_EXERCISES.has(b.id)) - Number(PRIMARY_EXERCISES.has(a.id)));
+    }
 
     // An offset lets the Regenerate button show different exercises from the bank.
     const start = candidates.length ? Math.max(0, offset) % candidates.length : 0;

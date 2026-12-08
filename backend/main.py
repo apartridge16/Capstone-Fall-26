@@ -815,7 +815,7 @@ def _create_primary_workout(database, program, week, day, scheduled):
     database.add(session)
     database.flush()
     # Add the default workout categories.
-    for index, name in enumerate(("Primary Lift", "Secondary Lifts", "Accessory Work", "Additional Muscle Groups")):
+    for index, name in enumerate(("Primary Lift", "Secondary Lifts", "Accessory Work", "Additional Exercises")):
         database.add(WorkoutCategory(session_id=session.id,
                      name=name, category_order=index))
     # Create the primary exercise for the program lift.
@@ -1151,7 +1151,14 @@ def apply_workout_structure_to_future(
 
             # Add missing categories without renaming or removing existing ones.
             existing_categories = {cat.name for cat in target.categories}
+            category_aliases = {}
             for category in source_categories:
+                # Reuse the old default category if this workout already has it.
+                alternate = {"Additional Muscle Groups": "Additional Exercises",
+                             "Additional Exercises": "Additional Muscle Groups"}.get(category.name)
+                if category.name not in existing_categories and alternate in existing_categories:
+                    category_aliases[category.name] = alternate
+                    continue
                 if category.name not in existing_categories:
                     database.add(WorkoutCategory(
                         session_id=target.id, name=category.name,
@@ -1170,7 +1177,8 @@ def apply_workout_structure_to_future(
                     session_id=target.id, exercise_id=exercise.exercise_id,
                     exercise_name=exercise.exercise_name,
                     muscle_group=exercise.muscle_group,
-                    category_name=exercise.category_name,
+                    category_name=category_aliases.get(
+                        exercise.category_name, exercise.category_name),
                     exercise_order=next_order, is_primary=False)
                 database.add(new_exercise)
                 database.flush()
@@ -1520,7 +1528,7 @@ def _populate_next_primary(database, program, session, week, day):
         database.add(target)
         database.flush()
         for category_order, category_name in enumerate((
-            "Primary Lift", "Secondary Lifts", "Accessory Work", "Additional Muscle Groups"
+            "Primary Lift", "Secondary Lifts", "Accessory Work", "Additional Exercises"
         )):
             database.add(WorkoutCategory(session_id=target.id,
                                          name=category_name, category_order=category_order))
