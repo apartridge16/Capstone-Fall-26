@@ -329,7 +329,7 @@ export default function Account() {
     >
       <TouchableOpacity
         style={styles.backButton}
-        onPress={() => router.back()}
+        onPress={() => router.replace("/home")}
       >
         <Text style={styles.backButtonText}>‹ Back</Text>
       </TouchableOpacity>

@@ -1,5 +1,8 @@
+// Exercise Set Logger
 import { useState, type Dispatch, type SetStateAction } from "react";
 import {
+  Modal,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -15,6 +18,7 @@ export type WorkoutSet = {
   reps: string;
   rir: string;
   completed: boolean;
+  weightEdited?: boolean;
 };
 
 type Props = {
@@ -40,6 +44,7 @@ export function createSet(type: "warmup" | "working"): WorkoutSet {
     reps: "",
     rir: "",
     completed: false,
+    weightEdited: false,
   };
 }
 
@@ -61,6 +66,7 @@ export default function ExerciseSetLogger({
   sets: controlledSets,
   onSetsChange,
 }: Props) {
+  const [rirPicker, setRirPicker] = useState<string | null>(null);
   // Keep internal state for existing usages of the component.
   const [internalSets, setInternalSets] = useState<WorkoutSet[]>(() =>
     createDefaultSets(isPrimary)
@@ -70,7 +76,8 @@ export default function ExerciseSetLogger({
   const isControlled =
     controlledSets !== undefined && onSetsChange !== undefined;
 
-  const sets = isControlled ? controlledSets : internalSets;
+  const rawSets = isControlled ? controlledSets : internalSets;
+  const sets = [...rawSets.filter(s => s.type === "warmup"), ...rawSets.filter(s => s.type === "working")];
 
   const setSets: Dispatch<SetStateAction<WorkoutSet[]>> =
     isControlled ? onSetsChange : setInternalSets;
@@ -81,11 +88,14 @@ export default function ExerciseSetLogger({
     field: "weight" | "reps" | "rir",
     value: string
   ) {
-    if (lockPrimaryPrescription && isPrimary && field !== "rir") return;
+    if (lockPrimaryPrescription && isPrimary && field !== "rir") {
+      const currentSet = sets.find(item => item.id === id);
+      if (!currentSet || (currentSet.type !== "warmup" && !(field === "reps" && currentSet.rir === "-1"))) return;
+    }
     setSets((current) =>
       current.map((set) =>
         set.id === id
-          ? { ...set, [field]: value, completed: false }
+          ? { ...set, [field]: value, completed: false, ...(field === "weight" ? { weightEdited: true } : {}) }
           : set
       )
     );
@@ -105,23 +115,41 @@ export default function ExerciseSetLogger({
       const reps = Number(set.reps);
       const rir = Number(set.rir);
       if (set.weight.trim() === "" || !Number.isFinite(weight) || weight <= 0 ||
-          set.reps.trim() === "" || !Number.isInteger(reps) || reps <= 0 ||
-          (set.type === "working" && (set.rir.trim() === "" || !Number.isFinite(rir) || rir < 0 || rir > 10))) {
+          set.reps.trim() === "" || !Number.isInteger(reps) || reps < 0 || (reps === 0 && rir !== -1) ||
+          (set.type === "working" && (set.rir.trim() === "" || !Number.isInteger(rir) || rir < -1 || rir > 10))) {
         return current;
       }
       const next = current.map(item => item.id === id ? { ...item, completed: true } : item);
-      // Server calculates the next prescribed weight after autosave.
-       return next;
+      // Adjust only the immediate next working set using a target of 2 RIR.
+      // Preserve manually entered weights and leave the primary lift to the backend.
+      if (!isPrimary && set.type === "working") {
+        const nextIndex = next.findIndex((item, i) =>
+          i > index && item.type === "working"
+        );
+        if (nextIndex >= 0 && !next[nextIndex].completed && !next[nextIndex].weightEdited) {
+          const percent = rir <= 0 ? -5 : rir === 1 ? -2.5 :
+            rir === 2 ? 0 : rir === 3 ? 2.5 : rir <= 5 ? 5 : 7.5;
+          const suggested = percent === 0 ? weight :
+            Math.max(5, Math.round(weight * (1 + percent / 100) / 5) * 5);
+          return next.map((item, i) => i === nextIndex
+            ? { ...item, weight: String(suggested), weightEdited: false }
+            : item);
+        }
+      }
+      return next;
     });
   }
 
   function addSet(type: "warmup" | "working") {
-    if (lockPrimaryPrescription && isPrimary) return;
-    setSets((current) => [...current, createSet(type)]);
+    if (lockPrimaryPrescription && isPrimary && type === "working") return;
+    setSets(current => {
+      const next = [...current, createSet(type)];
+      return [...next.filter(s => s.type === "warmup"), ...next.filter(s => s.type === "working")];
+    });
   }
 
   function removeSet(id: string) {
-    if (lockPrimaryPrescription && isPrimary) return;
+    if (lockPrimaryPrescription && isPrimary && sets.find(s => s.id === id)?.type === "working") return;
     setSets((current) =>
       current.length > 1
         ? current.filter((set) => set.id !== id)
@@ -195,7 +223,7 @@ export default function ExerciseSetLogger({
               placeholder="0"
               placeholderTextColor="#777777"
               value={set.weight}
-              editable={!(lockPrimaryPrescription && isPrimary)}
+              editable={!(lockPrimaryPrescription && isPrimary && set.type === "working")}
               onChangeText={(value) =>
                 updateSet(set.id, "weight", value)
               }
@@ -207,45 +235,36 @@ export default function ExerciseSetLogger({
               placeholder="0"
               placeholderTextColor="#777777"
               value={set.reps}
-              editable={!(lockPrimaryPrescription && isPrimary)}
+              editable={!(lockPrimaryPrescription && isPrimary && set.type === "working" && set.rir !== "-1")}
               onChangeText={(value) =>
                 updateSet(set.id, "reps", value)
               }
             />
 
-            <TextInput
-              style={[
-                styles.setInput,
-                set.type === "warmup" && styles.disabledInput,
-              ]}
-              keyboardType="decimal-pad"
-              placeholder={set.type === "warmup" ? "—" : "0"}
-              placeholderTextColor="#777777"
-              value={set.type === "warmup" ? "" : set.rir}
-              editable={set.type !== "warmup"}
-              onChangeText={(value) =>
-                updateSet(set.id, "rir", value)
-              }
-            />
-
-            <TouchableOpacity
-              style={[styles.removeButton, lockPrimaryPrescription && isPrimary && { opacity: 0.2 }]}
-              disabled={lockPrimaryPrescription && isPrimary}
-              onPress={() => removeSet(set.id)}
-            >
-              <Text style={styles.removeText}>×</Text>
-            </TouchableOpacity>
+            {set.type === "warmup" ? (
+              <View style={[styles.setInput, styles.disabledInput, styles.rirControl]}><Text style={styles.placeholder}>—</Text></View>
+            ) : (
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Select RIR for set ${label}`} style={[styles.setInput, styles.rirControl, set.rir === "-1" && styles.failedButton]} onPress={() => setRirPicker(set.id)}>
+                <Text style={set.rir === "" ? styles.placeholder : styles.setButtonText}>{set.rir === "-1" ? "Fail" : set.rir === "10" ? "10+" : set.rir || "Select"} ▾</Text>
+              </TouchableOpacity>
+            )}
+            {lockPrimaryPrescription && isPrimary && set.type === "working" ? <View style={styles.removeButton} /> : (
+              <TouchableOpacity style={styles.removeButton} onPress={() => removeSet(set.id)} accessibilityLabel={`Remove set ${label}`}>
+                <Text style={styles.removeText}>×</Text>
+              </TouchableOpacity>
+            )}
           </View>
         );
       })}
 
-      {!(lockPrimaryPrescription && isPrimary) && <View style={styles.actions}>
+      <View style={styles.actions}>
+        {!(lockPrimaryPrescription && isPrimary) && (
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => addSet("working")}
         >
           <Text style={styles.actionText}>+ Working Set</Text>
-        </TouchableOpacity>
+        </TouchableOpacity>)}
 
         <TouchableOpacity
           style={styles.actionButton}
@@ -253,7 +272,23 @@ export default function ExerciseSetLogger({
         >
           <Text style={styles.actionText}>+ Warm-up</Text>
         </TouchableOpacity>
-      </View>}
+      </View>
+      <Modal visible={rirPicker !== null} transparent animationType="fade" onRequestClose={() => setRirPicker(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalPanel}>
+            <Text style={styles.exerciseTitle}>Select RIR</Text>
+            <ScrollView style={{ flexGrow: 0 }}>
+              {["-1", ...Array.from({length: 11}, (_, i) => String(i))].map(value => (
+                <TouchableOpacity key={value} style={styles.option} onPress={() => {
+                  if (rirPicker !== null) updateSet(rirPicker, "rir", value);
+                  setRirPicker(null);
+                }}><Text style={[styles.setButtonText, value === "-1" && {color: "#ff7777"}]}>{value === "-1" ? "Fail" : value === "10" ? "10+" : value}</Text></TouchableOpacity>
+              ))}
+            </ScrollView>
+            <TouchableOpacity style={styles.option} onPress={() => setRirPicker(null)}><Text style={styles.actionText}>Cancel</Text></TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       <View style={styles.summary}>
         <Text style={styles.summaryText}>
@@ -334,6 +369,12 @@ const styles = StyleSheet.create({
   disabledInput: {
     backgroundColor: "#252525",
   },
+  rirControl: { alignItems: "center", justifyContent: "center" },
+  placeholder: { color: "#999999", fontSize: 12 },
+  modalBackdrop: { flex: 1, backgroundColor: "#00000099", justifyContent: "center", padding: 24 },
+  modalPanel: { backgroundColor: "#252525", borderRadius: 12, padding: 18, maxHeight: "80%" },
+  option: { paddingVertical: 12, alignItems: "center", borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "#444444" },
+  failedButton: { backgroundColor: "#a52a2a" },
   removeButton: {
     width: 19,
     alignItems: "center",

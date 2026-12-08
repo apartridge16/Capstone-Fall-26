@@ -76,7 +76,7 @@ export default function ProgramDashboard() {
           "This program could not be found."
         );
 
-        router.back();
+        router.replace("/programs");
         return;
       }
 
@@ -359,7 +359,7 @@ export default function ProgramDashboard() {
     >
       <TouchableOpacity
         style={styles.backButton}
-        onPress={() => router.back()}
+        onPress={() => router.replace("/programs")}
       >
         <Text style={styles.backButtonText}>
           ‹ My Programs
@@ -451,6 +451,10 @@ export default function ProgramDashboard() {
         <Text style={styles.startWorkoutText}>
           View Workout Plan
         </Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity style={styles.startWorkoutButton} onPress={() => router.push({ pathname: "/progress/[programId]", params: { programId: String(program.id) } })}>
+        <Text style={styles.startWorkoutText}>View Progress</Text>
       </TouchableOpacity>
 
       <Text style={styles.sectionTitle}>

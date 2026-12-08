@@ -360,7 +360,7 @@ class WorkoutSet(Base):
         ),
 
         CheckConstraint(
-            "rir IS NULL OR (rir >= 0 AND rir <= 10)",
+            "rir IS NULL OR (rir = -1 OR (rir >= 0 AND rir <= 10))",
             name="ck_workout_set_rir",
         ),
     )
@@ -433,3 +433,26 @@ class WorkoutCategory(Base):
     )
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     category_order: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+# Store one pre-workout check-in per workout without changing existing tables.
+class WorkoutMLCheckIn(Base):
+    __tablename__ = "workout_ml_checkins"
+
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("workout_sessions.id", ondelete="CASCADE"), primary_key=True)
+    sleep_hours: Mapped[float] = mapped_column(Float, nullable=False)
+    fatigue_1_5: Mapped[int] = mapped_column(Integer, nullable=False)
+    soreness_1_5: Mapped[int] = mapped_column(Integer, nullable=False)
+    estimated_1rm: Mapped[float] = mapped_column(Float, nullable=False)
+    prescribed_reps: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_rir: Mapped[int] = mapped_column(Integer, nullable=False)
+    previous_completion_rate: Mapped[float] = mapped_column(
+        Float, nullable=False)
+    weight_lb: Mapped[int] = mapped_column(Integer, nullable=False)
+    estimated_success_probability: Mapped[float] = mapped_column(
+        Float, nullable=False)
+    meets_threshold: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    applied_to_workout: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False)

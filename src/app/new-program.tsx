@@ -19,7 +19,7 @@ const LIFTS: Lift[] = ["Bench Press", "Squat", "Deadlift"];
 const PROGRAM_WEEKS = 12;
 const PROGRAM_TEMPLATE = "strength_12_week_v1";
 
-// Recommend the upcoming Monday, including today when it is Monday.
+// Recommend the upcoming Monday, including when today is Monday.
 function nextMonday(): Date {
   const today = new Date();
   const offset = (8 - today.getDay()) % 7;
@@ -215,7 +215,7 @@ export default function NewProgram() {
     >
       <TouchableOpacity
         style={styles.backButton}
-        onPress={() => router.back()}
+        onPress={() => router.replace("/home")}
       >
         <Text style={styles.backButtonText}>‹ Back</Text>
       </TouchableOpacity>

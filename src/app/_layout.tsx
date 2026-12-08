@@ -17,7 +17,7 @@ function FloatingNavigation() {
   // This ID is only the program being viewed, not necessarily the active one.
   const routeProgramId = pathname.startsWith("/program/")
     ? params.id
-    : pathname.startsWith("/workout-split/") || pathname.startsWith("/workout-plan/")
+    : pathname.startsWith("/workout-split/") || pathname.startsWith("/workout-plan/") || pathname.startsWith("/progress/")
       ? params.programId
       : undefined;
 
@@ -28,15 +28,15 @@ function FloatingNavigation() {
 
   async function navigate(destination: "home" | "programs" | "view" | "edit") {
     setOpen(false);
-    if (destination === "home") { router.navigate("/home"); return; }
-    if (destination === "programs") { router.navigate("/programs"); return; }
+    if (destination === "home") { router.replace("/home"); return; }
+    if (destination === "programs") { router.replace("/programs"); return; }
     if (busy) return;
 
     setBusy(true);
     try {
       // Editing a specific program should never switch which program is active.
       if (destination === "edit" && routeProgramId) {
-        router.navigate({ pathname: "/workout-split/[programId]", params: { programId: String(routeProgramId) } });
+        router.replace({ pathname: "/workout-split/[programId]", params: { programId: String(routeProgramId) } });
         return;
       }
 
@@ -55,16 +55,16 @@ function FloatingNavigation() {
       if (!program) {
         Alert.alert("No Active Program", "Start a saved program from All Programs first.", [
           { text: "Cancel", style: "cancel" },
-          { text: "All Programs", onPress: () => router.navigate("/programs") },
+          { text: "All Programs", onPress: () => router.replace("/programs") },
         ]);
         return;
       }
 
       if (destination === "view") {
-        // The workout-plan screen reads current_week and opens that week.
-        router.navigate({ pathname: "/workout-plan/[programId]", params: { programId: String(program.id) } });
+        // Open the current calendar week without carrying over a previous week selection.
+        router.replace({ pathname: "/workout-plan/[programId]", params: { programId: String(program.id) } });
       } else {
-        router.navigate({ pathname: "/workout-split/[programId]", params: { programId: String(program.id) } });
+        router.replace({ pathname: "/workout-split/[programId]", params: { programId: String(program.id) } });
       }
     } catch (error) {
       Alert.alert("Error", error instanceof Error ? error.message : "Unable to open program.");

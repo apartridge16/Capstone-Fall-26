@@ -1,4 +1,4 @@
-
+// Individual Workout Page
 import { router, useLocalSearchParams } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { useEffect, useRef, useState, type SetStateAction } from "react";
@@ -11,6 +11,7 @@ import {
 } from "react-native";
 
 import { API_URL } from "../../../../../../constants/api";
+import { getCoachRecommendations, type CoachCategory, type CoachRecommendation } from "../../../../../../utils/coachRecommendations";
 import { getTrainingPhase } from "../../../../../../utils/trainingPhases";
 import { getWorkoutRecommendation } from "../../../../../../utils/workoutRecommendations";
 import {
@@ -26,7 +27,7 @@ import {
   type Exercise
 } from "../../../../../../utils/exerciseLibrary";
 
-import ExerciseSetLogger, { createDefaultSets, type WorkoutSet } from "../../../../../../components/ExerciseSetLogger";
+import ExerciseSetLogger, { createDefaultSets, createSet, type WorkoutSet } from "../../../../../../components/ExerciseSetLogger";
 
 
 type ProgramSummary = { lift: string; selected_weeks: number; starting_pr: number; template_id?: string | null };
@@ -87,7 +88,7 @@ type SavedWorkout = {
 
 function restoreSets(sets: SavedWorkout["exercises"][number]["sets"]): WorkoutSet[] {
   return [...sets]
-    .sort((a, b) => a.set_order - b.set_order)
+    .sort((a, b) => Number(a.set_type === "working") - Number(b.set_type === "working") || a.set_order - b.set_order)
     .map((set, index) => ({
       id: `restored-${index}-${Math.random().toString(36).slice(2)}`,
       type: set.set_type,
@@ -95,6 +96,7 @@ function restoreSets(sets: SavedWorkout["exercises"][number]["sets"]): WorkoutSe
       reps: set.reps === null ? "" : String(set.reps),
       rir: set.rir === null ? "" : String(set.rir),
       completed: set.completed,
+      weightEdited: false, // Restored weights are suggestions unless edited this session.
     }));
 }
 
@@ -120,6 +122,19 @@ export default function IndividualWorkout() {
   const savedVersion = useRef(0);
   const [autoSaveError, setAutoSaveError] = useState(false);
   const [autoSavePaused, setAutoSavePaused] = useState(false);
+  const [sleepHours, setSleepHours] = useState("");
+  const [fatigue, setFatigue] = useState("");
+  const [soreness, setSoreness] = useState("");
+  const [mlBusy, setMlBusy] = useState(false);
+  const [mlSuggestion, setMlSuggestion] = useState<{weight_lb: number; estimated_success_probability: number; meets_threshold: boolean; applied_to_workout: boolean; sleep_hours?: number; fatigue_1_5?: number; soreness_1_5?: number} | null>(null);
+
+  // Lock the check-in only while the workout is finished.
+  const checkInLocked = workoutStatus === "completed";
+  const checkInChanged = !mlSuggestion || !sleepHours.trim() || !fatigue.trim() || !soreness.trim() ||
+    Number(sleepHours) !== mlSuggestion.sleep_hours ||
+    Number(fatigue) !== mlSuggestion.fatigue_1_5 ||
+    Number(soreness) !== mlSuggestion.soreness_1_5;
+
   const sessionUrl = `${API_URL}/programs/${programId}/weeks/${week}/days/${day}/workout`;
   // Only legacy workouts use frontend suggestions. The 12-week template is server prescribed.
   const isBackendPrescribed = program?.template_id === "strength_12_week_v1" &&
@@ -127,7 +142,7 @@ export default function IndividualWorkout() {
   const recommendation = program && workoutDay && !isBackendPrescribed
     ? getWorkoutRecommendation(program.template_id, Number(week), workoutDay.primary_session, program.starting_pr, program.lift)
     : null;
-  const primaryTargetRir = Number(week) <= 4 ? "3" : Number(week) <= 11 ? "2" : "4+";
+  const primaryTargetRir = Number(week) <= 4 ? "3" : Number(week) <= 8 ? "2" : Number(week) <= 11 ? "1" : "4";
 
   const [categoryEditorVisible, setCategoryEditorVisible] = useState(false);
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
@@ -137,6 +152,13 @@ export default function IndividualWorkout() {
   const [selectedMuscleGroup, setSelectedMuscleGroup] = useState("All");
   const [searchText, setSearchText] = useState("");
   const [customExerciseName, setCustomExerciseName] = useState("");
+
+  // Keep recommendations separate until the user chooses which exercises to add.
+  const [recommendationVisible, setRecommendationVisible] = useState(false);
+  const [recommendationCategoryId, setRecommendationCategoryId] = useState<string | null>(null);
+  const [recommendations, setRecommendations] = useState<CoachRecommendation[]>([]);
+  const [selectedRecommendationIds, setSelectedRecommendationIds] = useState<string[]>([]);
+  const [previousRecommendationIds, setPreviousRecommendationIds] = useState<string[]>([]);
 
   // Suggested values are editable and are never marked as completed.
   function suggestedSets(loadedProgram: ProgramSummary, selectedDay: WorkoutDay): WorkoutSet[] {
@@ -160,6 +182,7 @@ export default function IndividualWorkout() {
   }
 
   function changeEntrySets(categoryId: string, entryKey: string, updater: SetStateAction<WorkoutSet[]>) {
+    if (mlBusy) return;
     setCategories(current => current.map(category =>
       category.id !== categoryId ? category : {
         ...category,
@@ -238,7 +261,15 @@ export default function IndividualWorkout() {
           throw new Error("Workout day not found.");
         }
 
+        // Restore the saved readiness and recommendation when reopening a workout.
+        const checkInResponse = await fetch(`${API_URL}/ml/programs/${programId}/weeks/${week}/days/${day}/check-in`, { headers });
+        if (!checkInResponse.ok) throw new Error("Unable to load saved check-in.");
+        const checkIn = await checkInResponse.json();
         if (active) {
+          setSleepHours(String(checkIn?.sleep_hours ?? ""));
+          setFatigue(String(checkIn?.fatigue_1_5 ?? ""));
+          setSoreness(String(checkIn?.soreness_1_5 ?? ""));
+          setMlSuggestion(checkIn);
           setProgram(loadedProgram);
           setWorkoutDay(selectedDay);
           if (savedWorkout) {
@@ -321,6 +352,62 @@ export default function IndividualWorkout() {
     };
   }, [programId, week, day]);
 
+  // Save readiness and ask the backend for an ML recommendation.
+  async function requestMlRecommendation() {
+    if (checkInLocked || mlBusy || dirty || saving || structurePending || saveLock.current || !checkInChanged) return;
+    const sleep = Number(sleepHours), f = Number(fatigue), s = Number(soreness);
+    if (!sleepHours.trim() || !fatigue.trim() || !soreness.trim() || !Number.isFinite(sleep) || sleep < 0 || sleep > 24 || !Number.isInteger(f) || f < 1 || f > 5 || !Number.isInteger(s) || s < 1 || s > 5) {
+      Alert.alert("Invalid check-in", "Enter sleep between 0 and 24 hours, and fatigue/soreness from 1 to 5.");
+      return;
+    }
+    setMlBusy(true);
+    try {
+      const token = await SecureStore.getItemAsync("access_token");
+      if (!token) throw new Error("Please sign in again.");
+      const response = await fetch(`${API_URL}/ml/programs/${programId}/weeks/${week}/days/${day}/recommend`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ sleep_hours: sleep, fatigue_1_5: f, soreness_1_5: s }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Unable to get recommendation.");
+      setMlSuggestion({ ...data, sleep_hours: sleep, fatigue_1_5: f, soreness_1_5: s });
+    } catch (error) {
+      Alert.alert("Recommendation Unavailable", error instanceof Error ? error.message : "Please try again.");
+    } finally { setMlBusy(false); }
+  }
+
+  // Explicitly accept the weight, then refresh primary sets from the server.
+  async function applyMlRecommendation() {
+    if (!mlSuggestion || checkInChanged || checkInLocked || mlSuggestion.applied_to_workout || mlBusy || saveLock.current || dirty || structurePending || saving) {
+      Alert.alert("Save Pending", "Wait for all workout changes to finish saving before applying a recommendation.");
+      return;
+    }
+    setMlBusy(true);
+    try {
+      const token = await SecureStore.getItemAsync("access_token");
+      if (!token) throw new Error("Please sign in again.");
+      const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+      const response = await fetch(`${API_URL}/ml/programs/${programId}/weeks/${week}/days/${day}/apply`, {
+        method: "POST", headers, body: JSON.stringify({ weight_lb: mlSuggestion.weight_lb }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not apply recommendation.");
+      const refreshed = await fetch(sessionUrl, { headers: { Authorization: `Bearer ${token}` } });
+      if (!refreshed.ok) throw new Error("Weight applied, but refreshing the workout failed. Reopen this workout.");
+      const saved: SavedWorkout = await refreshed.json();
+      const primary = saved.exercises.find(ex => ex.is_primary);
+      if (primary) setCategories(current => current.map(category => ({ ...category,
+        exercises: category.exercises.map(entry => entry.isTargetLift ? { ...entry, sets: restoreSets(primary.sets) } : entry),
+      })));
+      setMlSuggestion(current => current ? { ...current, applied_to_workout: true } : null);
+      Alert.alert("Recommendation Applied", result.updated_sets > 0
+        ? `${result.weight_lb} lb applied to ${result.updated_sets} unfinished working set(s).`
+        : "Check-in updated. Previously logged sets were left unchanged.");
+    } catch (error) {
+      Alert.alert("Unable to Apply", error instanceof Error ? error.message : "Please try again.");
+    } finally { setMlBusy(false); }
+  }
+
   // Add or rename categories, preserving exercise logs.
   function openCategoryEditor(category?: WorkoutCategory) {
     setEditingCategoryId(category?.id ?? null);
@@ -383,6 +470,85 @@ export default function IndividualWorkout() {
     markDirty(true);
   }
 
+  // Recommend exercises for this workout without changing any saved exercises.
+  function openRecommendations(category: WorkoutCategory) {
+    if (!workoutDay || (category.name !== "Secondary Lifts" && category.name !== "Accessory Work")) return;
+    const existingIds = categories.flatMap(item => item.exercises.map(entry => entry.exercise.id));
+    const results = getCoachRecommendations({
+      muscleGroups: workoutDay.muscle_groups,
+      category: category.name as CoachCategory,
+      week: Number(week),
+      existingExerciseIds: existingIds,
+    });
+    setRecommendationCategoryId(category.id);
+    setRecommendations(results);
+    setSelectedRecommendationIds([]);
+    setPreviousRecommendationIds(results.map(item => item.exercise.id));
+    setRecommendationVisible(true);
+  }
+
+  // Show different recommendations when the exercise bank has alternatives.
+  function regenerateRecommendations() {
+    if (!workoutDay || !recommendationCategoryId) return;
+    const category = categories.find(item => item.id === recommendationCategoryId);
+    if (!category || (category.name !== "Secondary Lifts" && category.name !== "Accessory Work")) return;
+    const existingIds = categories.flatMap(item => item.exercises.map(entry => entry.exercise.id));
+    const options = {
+      muscleGroups: workoutDay.muscle_groups,
+      category: category.name as CoachCategory,
+      week: Number(week),
+      existingExerciseIds: existingIds,
+    };
+    const currentIds = new Set(recommendations.map(item => item.exercise.id));
+    let results = getCoachRecommendations({
+      ...options,
+      excludedExerciseIds: previousRecommendationIds,
+    });
+
+    if (results.length === 0) {
+      // Restart the rotation, but do not show the same exercises again.
+      results = getCoachRecommendations({
+        ...options,
+        excludedExerciseIds: [...currentIds],
+      });
+      if (results.length === 0) {
+        Alert.alert("No Other Exercises", "There are no different exercises available for this category and muscle group.");
+        return;
+      }
+      setPreviousRecommendationIds(results.map(item => item.exercise.id));
+    } else {
+      setPreviousRecommendationIds(current => [...current, ...results.map(item => item.exercise.id)]);
+    }
+    setRecommendations(results);
+    setSelectedRecommendationIds([]);
+  }
+
+  // Only add selected exercises. Leave their weights blank for the first workout.
+  function addRecommendedExercises() {
+    if (!recommendationCategoryId || selectedRecommendationIds.length === 0) return;
+    const chosen = recommendations.filter(item => selectedRecommendationIds.includes(item.exercise.id));
+    const existingIds = new Set(categories.flatMap(item => item.exercises.map(entry => entry.exercise.id)));
+    const additions = chosen.filter(item => !existingIds.has(item.exercise.id)).map(item => {
+      const sets = Array.from({ length: item.sets }, () => ({
+        ...createSet("working"),
+        reps: String(item.reps),
+        weight: "",
+        rir: "",
+        completed: false,
+      }));
+      return newEntry(item.exercise, false, sets);
+    });
+    if (additions.length === 0) {
+      setRecommendationVisible(false);
+      return;
+    }
+    setCategories(current => current.map(category => category.id === recommendationCategoryId
+      ? { ...category, exercises: [...category.exercises, ...additions] }
+      : category));
+    setRecommendationVisible(false);
+    markDirty(true);
+  }
+
   function addCustomExercise() {
     const name = customExerciseName.trim();
     if (!name) {
@@ -404,7 +570,7 @@ export default function IndividualWorkout() {
   }
 
 // Convert the UI's string values into the backend's numeric set fields.
-function serializeSets(sets: WorkoutSet[]) {
+function serializeSets(sets: WorkoutSet[], isPrimary = false) {
   return sets.map((set, index) => {
     const weight = set.weight.trim() === "" ? null : Number(set.weight);
     const reps = set.reps.trim() === "" ? null : Number(set.reps);
@@ -415,17 +581,17 @@ function serializeSets(sets: WorkoutSet[]) {
     if (
       (weight !== null && (!Number.isFinite(weight) || weight < 0)) ||
       (reps !== null && (!Number.isInteger(reps) || reps < 0)) ||
-      (rir !== null && (!Number.isFinite(rir) || rir < 0 || rir > 10))
+      (rir !== null && (!Number.isFinite(rir) || (rir !== -1 && rir < 0) || rir > 10))
     ) {
       throw new Error("Check your set entries. Weight, reps, or RIR is invalid.");
     }
 
     if (set.completed && (
       weight === null ||
-      reps === null || reps <= 0 ||
-      (set.type === "working" && rir === null)
+      reps === null || (reps <= 0 && rir !== -1) ||
+      (isPrimary && set.type === "working" && rir === null)
     )) {
-      throw new Error("Completed sets require weight, reps, and working-set RIR.");
+      throw new Error("Completed sets require weight and reps. Primary working sets also require RIR.");
     }
 
     return {
@@ -441,7 +607,7 @@ function serializeSets(sets: WorkoutSet[]) {
 
 // Save the entire workout snapshot, including all exercises and sets.
 async function saveWorkoutSnapshot(): Promise<boolean> {
-  if (saveLock.current || !program || !workoutDay) return false;
+  if (mlBusy || saveLock.current || !program || !workoutDay) return false;
 
   saveLock.current = true;
   const savingVersion = changeVersion.current;
@@ -470,7 +636,7 @@ async function saveWorkoutSnapshot(): Promise<boolean> {
           category_name: category.name,
           exercise_order: exercises.length,
           is_primary: entry.isTargetLift,
-          sets: serializeSets(entry.sets),
+          sets: serializeSets(entry.sets, entry.isTargetLift),
         });
       }
     }
@@ -534,7 +700,7 @@ async function saveWorkoutSnapshot(): Promise<boolean> {
 
 // Finish only after the latest workout snapshot was saved successfully.
 async function finishWorkout() {
-  if (saveLock.current || structurePending || workoutStatus === "completed") return;
+  if (mlBusy || saveLock.current || structurePending || workoutStatus === "completed") return;
 
   const saved = await saveWorkoutSnapshot();
   if (!saved || changeVersion.current !== savedVersion.current) return;
@@ -604,7 +770,7 @@ async function markNotCompleted() {
 
 // Save 1 second after the last edit. Never run overlapping PUT requests.
 useEffect(() => {
-  if (loading || !program || !workoutDay || !dirty || saving || autoSavePaused || structurePending) return;
+  if (mlBusy || loading || !program || !workoutDay || !dirty || saving || autoSavePaused || structurePending) return;
 
   const timer = setTimeout(() => {
     void saveWorkoutSnapshot();
@@ -612,7 +778,7 @@ useEffect(() => {
 
   return () => clearTimeout(timer);
 }, [loading, program, workoutDay, dirty, saving, autoSavePaused,
-    categories, structurePending]);
+    categories, structurePending, mlBusy]);
 
 // Show the scope confirmation immediately after a structural edit.
 useEffect(() => {
@@ -640,8 +806,8 @@ async function confirmStructureScope(includeFuture: boolean) {
       }
       const result: { applied_weeks: number[]; skipped_weeks: number[] } = await response.json();
       Alert.alert("Future Workouts Updated",
-        `Updated ${result.applied_weeks.length} future workout(s).` +
-        (result.skipped_weeks.length ? ` Skipped weeks ${result.skipped_weeks.join(", ")} to protect recorded workouts.` : ""));
+        `Added exercises to ${result.applied_weeks.length} remaining workout(s) in this phase.` +
+        (result.skipped_weeks.length ? ` Skipped completed weeks ${result.skipped_weeks.join(", ")}.` : ""));
     }
     setStructurePending(false);
     setScopeDialogVisible(false);
@@ -680,7 +846,7 @@ const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
           Unable to load this workout.
         </Text>
 
-        <TouchableOpacity onPress={() => router.back()}>
+        <TouchableOpacity onPress={() => programId ? router.replace({ pathname: "/workout-plan/[programId]", params: { programId: String(programId), selectedWeek: String(week) } }) : router.replace("/programs")}>
           <Text style={styles.link}>‹ Back</Text>
         </TouchableOpacity>
       </View>
@@ -692,7 +858,7 @@ const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
   return (
     <>
       <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-        <TouchableOpacity onPress={() => router.back()}>
+        <TouchableOpacity onPress={() => programId ? router.replace({ pathname: "/workout-plan/[programId]", params: { programId: String(programId), selectedWeek: String(week) } }) : router.replace("/programs")}>
           <Text style={styles.back}>‹ Weekly Workout Plan</Text>
         </TouchableOpacity>
         <Text style={styles.eyebrow}>WEEK {week} · {WEEKDAYS[workoutDay.day_of_week].toUpperCase()}</Text>
@@ -708,6 +874,32 @@ const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
           {workoutStatus === "completed" ? "Completed · You can still edit this workout." : "Your changes save automatically."}
           {dirty ? " · Unsaved changes" : ""}
         </Text>
+
+        {isBackendPrescribed && (
+          <View style={styles.phaseCard}>
+            <Text style={styles.categoryTitle}>Pre-Workout Check-In</Text>
+            <Text style={styles.description}>ML recommendation for your target lift. Fatigue and soreness: 1 = low, 5 = high.</Text>
+            <Text style={styles.description}>Sleep (hours)</Text>
+            <TextInput style={styles.searchInput} editable={!mlBusy && !saving && !checkInLocked} keyboardType="decimal-pad" value={sleepHours} onChangeText={setSleepHours} />
+            <Text style={styles.description}>Fatigue (1–5)</Text>
+            <TextInput style={styles.searchInput} editable={!mlBusy && !saving && !checkInLocked} keyboardType="number-pad" value={fatigue} onChangeText={setFatigue} />
+            <Text style={styles.description}>Soreness (1–5)</Text>
+            <TextInput style={styles.searchInput} editable={!mlBusy && !saving && !checkInLocked} keyboardType="number-pad" value={soreness} onChangeText={setSoreness} />
+            <TouchableOpacity style={styles.recommendButton} disabled={mlBusy || checkInLocked || !checkInChanged || dirty || saving || structurePending} onPress={requestMlRecommendation}>
+              <Text style={styles.recommendButtonText}>{mlBusy ? "Working..." : "Get ML Recommendation"}</Text>
+            </TouchableOpacity>
+            {checkInLocked && <Text style={styles.description}>Check-in locked while workout is finished. Reopen the workout to edit.</Text>}
+            {!checkInLocked && mlSuggestion && checkInChanged && <Text style={styles.description}>Inputs changed. Generate a new recommendation to use these values.</Text>}
+            {mlSuggestion && !checkInChanged && <View>
+              <Text style={styles.categoryTitle}>Suggested: {mlSuggestion.weight_lb} lb</Text>
+              <Text style={styles.description}>Estimated success: {Math.round(mlSuggestion.estimated_success_probability * 100)}% · {mlSuggestion.meets_threshold ? "Meets 80% threshold" : "Below 80% threshold"}</Text>
+
+              <TouchableOpacity style={styles.addExerciseButton} disabled={mlBusy || checkInLocked || checkInChanged || dirty || saving || structurePending || mlSuggestion.applied_to_workout} onPress={applyMlRecommendation}>
+                <Text style={styles.addExerciseText}>{mlSuggestion.applied_to_workout ? "Recommendation Applied" : "Use Recommended Weight"}</Text>
+              </TouchableOpacity>
+            </View>}
+          </View>
+        )}
 
         {categories.map((category, index) => (
           <View style={styles.category} key={category.id}>
@@ -736,7 +928,7 @@ const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
                   onSetsChange={updater => changeEntrySets(category.id, entry.key, updater)}
                 />
                 {entry.isTargetLift && <Text style={styles.hint}>Program target lift · Session {workoutDay.primary_session}</Text>}
-                {entry.isTargetLift && isBackendPrescribed && <Text style={styles.description}>Weights and reps are calculated and saved by Strength AI. Enter actual RIR and complete each working set; the next weight updates after autosave.</Text>}
+                {entry.isTargetLift && isBackendPrescribed && <Text style={styles.description}>Working-set weights and reps are calculated by Strength AI. Warm-ups can be added, removed, or edited. Select actual RIR for working sets; their next weight updates after autosave.</Text>}
                  {entry.isTargetLift && !isBackendPrescribed && recommendation && <Text style={styles.description}>{recommendation.note}</Text>}
                 <Text style={styles.exerciseMuscleGroup}>{entry.exercise.muscleGroup}</Text>
                 {!entry.isTargetLift && (
@@ -746,6 +938,11 @@ const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
                 )}
               </View>
             ))}
+            {(category.name === "Secondary Lifts" || category.name === "Accessory Work") && (
+              <TouchableOpacity style={styles.recommendButton} onPress={() => openRecommendations(category)}>
+                <Text style={styles.recommendButtonText}>Recommend Exercises</Text>
+              </TouchableOpacity>
+            )}
             {!category.exercises.some(entry => entry.isTargetLift) && (
               <TouchableOpacity style={styles.addExerciseButton} onPress={() => openExerciseSelector(category.id)}>
                 <Text style={styles.addExerciseText}>+ Add Exercise</Text>
@@ -768,7 +965,7 @@ const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
 
       <TouchableOpacity
         style={[styles.addExerciseButton, { backgroundColor: workoutStatus === "completed" ? "#494049" : "#22583f" }]}
-        disabled={saving || dirty || structurePending}
+        disabled={mlBusy || saving || dirty || structurePending}
         onPress={() => void (workoutStatus === "completed" ? markNotCompleted() : finishWorkout())}
       >
         <Text style={[styles.addExerciseText, { color: "#ffffff" }]}>
@@ -785,13 +982,13 @@ const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
           <View style={[styles.modalContainer, { justifyContent: "center", backgroundColor: "rgba(0,0,0,0.94)" }]}>
             <Text style={styles.modalTitle}>Apply Workout Changes</Text>
             <Text style={[styles.description, { marginBottom: 20 }]}>
-              Where should your category and exercise changes apply? Existing completed workouts and recorded set data will be protected.
+              Where should your added exercises apply? Existing exercises and recorded sets will not be changed. Completed workouts are protected.
             </Text>
             <TouchableOpacity disabled={scopeSaving} style={styles.addExerciseButton} onPress={() => void confirmStructureScope(false)}>
               <Text style={styles.addExerciseText}>This Workout Only</Text>
             </TouchableOpacity>
             <TouchableOpacity disabled={scopeSaving} style={styles.addExerciseButton} onPress={() => void confirmStructureScope(true)}>
-              <Text style={styles.addExerciseText}>This and All Future Matching Workouts</Text>
+              <Text style={styles.addExerciseText}>This and Remaining Weeks in This Phase</Text>
             </TouchableOpacity>
             {scopeSaving && <ActivityIndicator style={{ marginTop: 20 }} color="#80aaff" />}
           </View>
@@ -814,6 +1011,53 @@ const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
             </TouchableOpacity>
             <TouchableOpacity style={styles.addExerciseButton} onPress={() => setCategoryEditorVisible(false)}>
               <Text style={styles.addExerciseText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </Modal>
+
+        {/* Recommended exercises are only added after the user selects them. */}
+        <Modal visible={recommendationVisible} animationType="slide" onRequestClose={() => setRecommendationVisible(false)}>
+          <View style={styles.modalContainer}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Recommend Exercises</Text>
+              <TouchableOpacity onPress={() => setRecommendationVisible(false)}>
+                <Text style={styles.modalClose}>Close</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.description}>
+              Select exercises to add. Recommended reps can be edited afterward, and weights start blank.
+            </Text>
+            <ScrollView style={styles.exerciseList}>
+              {recommendations.map(item => {
+                const selected = selectedRecommendationIds.includes(item.exercise.id);
+                return (
+                  <TouchableOpacity
+                    key={item.exercise.id}
+                    style={[styles.exerciseOption, selected && styles.selectedRecommendation]}
+                    onPress={() => setSelectedRecommendationIds(current => selected
+                      ? current.filter(id => id !== item.exercise.id)
+                      : [...current, item.exercise.id])}
+                  >
+                    <Text style={styles.selectedExerciseName}>{selected ? "✓  " : "○  "}{item.exercise.name}</Text>
+                    <Text style={styles.exerciseMuscleGroup}>
+                      {item.exercise.muscleGroup} · {item.sets} sets × {item.reps} reps · Weight not set
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+              {recommendations.length === 0 && (
+                <Text style={styles.description}>No more matching exercises are available in the exercise bank.</Text>
+              )}
+            </ScrollView>
+            <TouchableOpacity style={styles.addExerciseButton} onPress={regenerateRecommendations}>
+              <Text style={styles.addExerciseText}>Regenerate</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.addExerciseButton, selectedRecommendationIds.length === 0 && { opacity: 0.45 }]}
+              disabled={selectedRecommendationIds.length === 0}
+              onPress={addRecommendedExercises}
+            >
+              <Text style={styles.addExerciseText}>Add Selected ({selectedRecommendationIds.length})</Text>
             </TouchableOpacity>
           </View>
         </Modal>
@@ -917,7 +1161,14 @@ const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
 
 }
 
+// Styling
 const styles = StyleSheet.create({
+  recommendButton: {
+    backgroundColor: "#253d38", borderRadius: 10, padding: 14,
+    alignItems: "center", marginTop: 10,
+  },
+  recommendButtonText: { color: "#9be3c5", fontSize: 15, fontWeight: "600" },
+  selectedRecommendation: { backgroundColor: "#253d38", paddingHorizontal: 10, borderRadius: 8 },
   container: {
     flex: 1,
     backgroundColor: "#111111",

@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 # Data required to create a new user account.
@@ -125,8 +125,15 @@ class WorkoutSetSave(BaseModel):
     set_type: str
     weight: float | None = Field(default=None, ge=0)
     reps: int | None = Field(default=None, ge=0)
-    rir: float | None = Field(default=None, ge=0, le=10)
+    rir: float | None = Field(default=None, ge=-1, le=10, strict=True)
     completed: bool = False
+
+    @field_validator("rir")
+    @classmethod
+    def validate_failed_rir(cls, value):
+        if value is not None and -1 < value < 0:
+            raise ValueError("Negative RIR must be -1 for a failed set")
+        return value
 
 
 # Data for one exercise and its sets.

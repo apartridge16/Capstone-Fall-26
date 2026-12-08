@@ -355,7 +355,7 @@ return (
       contentContainerStyle={styles.contentContainer}
       ListHeaderComponent={
         <>
-          <TouchableOpacity onPress={() => router.back()}>
+          <TouchableOpacity onPress={() => programId ? router.replace({ pathname: "/program/[id]", params: { id: String(programId) } }) : router.replace("/programs")}>
             <Text style={styles.backText}>‹ Back</Text>
           </TouchableOpacity>
 

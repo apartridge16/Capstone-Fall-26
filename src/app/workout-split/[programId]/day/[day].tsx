@@ -55,7 +55,7 @@ export default function EditWorkoutDay() {
       if (!programId || !Number.isInteger(dayNumber) ||
           dayNumber < 0 || dayNumber > 6) {
         Alert.alert("Error", "Invalid workout day.");
-        router.back();
+        programId ? router.replace({ pathname: "/workout-split/[programId]", params: { programId: String(programId) } }) : router.replace("/programs");
         return;
       }
 
@@ -227,7 +227,7 @@ export default function EditWorkoutDay() {
         );
       }
 
-      router.back();
+      programId ? router.replace({ pathname: "/workout-split/[programId]", params: { programId: String(programId) } }) : router.replace("/programs");
     } catch (error) {
       Alert.alert(
         "Error",
@@ -261,7 +261,7 @@ export default function EditWorkoutDay() {
       style={styles.container}
       contentContainerStyle={styles.contentContainer}
     >
-      <TouchableOpacity onPress={() => router.back()}>
+      <TouchableOpacity onPress={() => programId ? router.replace({ pathname: "/workout-split/[programId]", params: { programId: String(programId) } }) : router.replace("/programs")}>
         <Text style={styles.backText}>‹ Weekly Split</Text>
       </TouchableOpacity>
 

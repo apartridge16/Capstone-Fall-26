@@ -1,0 +1,7 @@
+{
+  "synthetic_test_accuracy": 0.9262,
+  "synthetic_test_roc_auc": 0.9802,
+  "synthetic_test_brier_score": 0.0539,
+  "training_examples": 200000,
+  "test_examples": 50000
+}

@@ -30,11 +30,11 @@ type ProgramSummary = {
 };
 
 export default function WeeklyWorkoutPlan() {
-  const { programId } = useLocalSearchParams<{ programId: string }>();
+  const { programId, selectedWeek: requestedWeek } = useLocalSearchParams<{ programId: string; selectedWeek?: string }>();
   const [program, setProgram] = useState<ProgramSummary | null>(null);
   const [days, setDays] = useState<WorkoutDay[]>([]);
   const [selectedWeek, setSelectedWeek] = useState(1);
-  // The current calendar week is selected whenever this screen opens.
+  // Return to the selected workout week, or default to the current calendar week.
   const [loading, setLoading] = useState(true);
   const [workoutStatuses, setWorkoutStatuses] = useState<Record<number, "completed" | "in_progress" | "not_started">>({});
   const [statusesLoading, setStatusesLoading] = useState(false);
@@ -80,8 +80,10 @@ export default function WeeklyWorkoutPlan() {
 
           if (active) {
             setProgram(loadedProgram);
-            // Reset to today's calendar week on every entry to the screen.
-            setSelectedWeek(calendarProgramWeek(loadedProgram.start_date, loadedProgram.selected_weeks));
+            // Preserve the week when returning from an individual workout.
+            const returnWeek = Number(requestedWeek);
+            setSelectedWeek(Number.isInteger(returnWeek) && returnWeek >= 1 && returnWeek <= loadedProgram.selected_weeks
+              ? returnWeek : calendarProgramWeek(loadedProgram.start_date, loadedProgram.selected_weeks));
             setDays(
               workoutDays
                 .map((day) => normalizeWorkoutDay(day, loadedProgram.lift))
@@ -104,7 +106,7 @@ export default function WeeklyWorkoutPlan() {
       return () => {
         active = false;
       };
-    }, [programId])
+    }, [programId, requestedWeek])
   );
 
 
@@ -170,7 +172,7 @@ export default function WeeklyWorkoutPlan() {
     return (
       <View style={styles.loadingContainer}>
         <Text style={styles.emptyText}>Unable to load workout plan.</Text>
-        <TouchableOpacity onPress={() => router.back()}>
+        <TouchableOpacity onPress={() => programId ? router.replace({ pathname: "/program/[id]", params: { id: String(programId) } }) : router.replace("/programs")}>
           <Text style={styles.backText}>‹ Back</Text>
         </TouchableOpacity>
       </View>
@@ -188,7 +190,7 @@ export default function WeeklyWorkoutPlan() {
       style={styles.container}
       contentContainerStyle={styles.contentContainer}
     >
-      <TouchableOpacity onPress={() => router.back()}>
+      <TouchableOpacity onPress={() => programId ? router.replace({ pathname: "/program/[id]", params: { id: String(programId) } }) : router.replace("/programs")}>
         <Text style={styles.backText}>‹ Back</Text>
       </TouchableOpacity>
 

@@ -1,11 +1,14 @@
+# API Endpoints
 from datetime import datetime, timezone
 
 from auth import create_access_token, hash_password, verify_password
 from database import SessionLocal, engine, test_connection
 from dependencies import get_current_user
 from fastapi import Depends, FastAPI, HTTPException, Response
+from ml_recommendations import router as ml_router
 from models import (Base, Program, User, WorkoutCategory, WorkoutDay,
                     WorkoutExercise, WorkoutSession, WorkoutSet)
+from progress import router as progress_router
 from schemas import (AccountDelete, AccountUpdate, ProgramCreate,
                      ProgramResponse, ProgramUpdate, TokenResponse, UserCreate,
                      UserLogin, UserResponse, WorkoutCategorySave,
@@ -16,6 +19,8 @@ from sqlalchemy.orm import selectinload
 
 # Create the FastAPI application.
 app = FastAPI()
+app.include_router(ml_router)
+app.include_router(progress_router)
 
 # Create database tables that do not already exist.
 Base.metadata.create_all(bind=engine)
@@ -726,9 +731,9 @@ def get_progression_source(
             return {"source": None}
         sets = sorted((s for s in primary.sets if s.set_type == "working"),
                       key=lambda s: s.set_order)
-        if len(sets) != 3 or any(not s.completed or s.weight is None or
-                                 s.weight <= 0 or s.reps is None or s.reps <= 0 or
-                                 s.rir is None for s in sets):
+        if len(sets) != _prescription(source.week_number, source.primary_session)[0] or any(not s.completed or s.weight is None or
+                                                                                            s.weight <= 0 or s.reps is None or (s.reps <= 0 and s.rir != -1) or
+                                                                                            s.rir is None for s in sets):
             return {"source": None}
         return {"source": {
             "week": source.week_number,
@@ -739,10 +744,11 @@ def get_progression_source(
 
 # All 12-week primary-lift prescriptions are owned by the backend.
 _PRIMARY_PRESCRIPTIONS = {
-    "foundation": {"A": (5, .725), "B": (8, .625), "C": (6, .675)},
-    "strength": {"A": (4, .80), "B": (6, .70), "C": (5, .75)},
-    "intensification": {"A": (3, .85), "B": (4, .775), "C": (3, .825)},
-    "taper": {"A": (3, .60), "B": (2, .50)},
+    # (working sets, reps, starting fraction of the selected target lift's PR)
+    "foundation": {"A": (4, 8, .70), "B": (4, 10, .60), "C": (4, 9, .65)},
+    "strength": {"A": (4, 4, .80), "B": (4, 6, .70), "C": (4, 5, .75)},
+    "intensification": {"A": (3, 2, .875), "B": (3, 4, .775), "C": (3, 3, .825)},
+    "taper": {"A": (2, 3, .60), "B": (2, 5, .50)},
 }
 
 
@@ -751,11 +757,18 @@ def _prescription(week, letter):
     return _PRIMARY_PRESCRIPTIONS[phase].get(letter)
 
 
+def _phase_target_rir(week):
+    return 3 if week <= 4 else 2 if week <= 8 else 1 if week <= 11 else 4
+
+
 def _round_five(value):
     return max(5, int(value / 5 + .5) * 5)
 
 
 def _next_weight(weight, actual_rir, target_rir):
+    # A failed set reduces the next weight by five percent.
+    if actual_rir == -1:
+        return _round_five(weight * .95)
     gap = actual_rir - target_rir
     magnitude = abs(gap)
     percentage = 0 if magnitude < .5 else (
@@ -765,10 +778,10 @@ def _next_weight(weight, actual_rir, target_rir):
     return _round_five(weight * (1 + percentage / 100))
 
 
-def _primary_sets(start_weight, reps):
+def _primary_sets(start_weight, reps, working_count):
     warmups = [(_round_five(start_weight * factor), count)
-               for factor, count in ((.4, 8), (.6, 5), (.8, 3))]
-    return [("warmup", w, r) for w, r in warmups] + [("working", start_weight, reps)] * 3
+               for factor, count in ((.35, 10), (.50, 10), (.70, 10))]
+    return [("warmup", w, r) for w, r in warmups] + [("working", start_weight, reps)] * working_count
 
 
 def _create_primary_workout(database, program, week, day, scheduled):
@@ -777,7 +790,7 @@ def _create_primary_workout(database, program, week, day, scheduled):
         return None  # Week 12 C is an optional assessment.
     adjustment = .95 if "deadlift" in program.lift.lower() else 1
     start_weight = _round_five(
-        program.starting_pr * prescription[1] * adjustment)
+        program.starting_pr * prescription[2] * adjustment)
     session = WorkoutSession(program_id=program.id, week_number=week, day_of_week=day,
                              workout_name=scheduled.workout_name, primary_session=scheduled.primary_session,
                              status="in_progress")
@@ -791,7 +804,7 @@ def _create_primary_workout(database, program, week, day, scheduled):
                               exercise_order=0, is_primary=True)
     database.add(primary)
     database.flush()
-    for index, (kind, weight, reps) in enumerate(_primary_sets(start_weight, prescription[0])):
+    for index, (kind, weight, reps) in enumerate(_primary_sets(start_weight, prescription[1], prescription[0])):
         database.add(WorkoutSet(workout_exercise_id=primary.id, set_order=index,
                                 set_type=kind, weight=weight, reps=reps, rir=None, completed=False))
     database.flush()
@@ -805,32 +818,130 @@ def _validated_primary_sets(submitted, existing, week, letter):
         return submitted
     ordered = sorted(submitted, key=lambda item: item.set_order)
     previous = sorted(existing, key=lambda item: item.set_order)
-    if len(ordered) != 6 or len(previous) != 6:
+    # Warm-ups are optional and editable; only working-set count is fixed.
+    warmups = [item for item in ordered if item.set_type == "warmup"]
+    working = [item for item in ordered if item.set_type == "working"]
+    previous_working = [
+        item for item in previous if item.set_type == "working"]
+    if len(working) != prescription[0] or len(previous_working) != prescription[0]:
         raise HTTPException(
-            400, "The primary lift must have 3 warm-up and 3 working sets")
-    if [item.set_type for item in ordered] != ["warmup"] * 3 + ["working"] * 3:
-        raise HTTPException(400, "Invalid primary-lift set structure")
-    if [item.set_type for item in previous] != ["warmup"] * 3 + ["working"] * 3:
-        raise HTTPException(400, "Saved primary-lift prescription is invalid")
-    target_rir = 3 if week <= 4 else 2 if week <= 11 else 4
-    # Warm-up prescription remains unchanged; working loads follow completed RIR in order.
-    for index in range(3):
-        ordered[index].weight = previous[index].weight
-        ordered[index].reps = previous[index].reps
-        ordered[index].rir = None
-    weight = previous[3].weight
+            400, f"The target lift must have {prescription[0]} working sets")
+    target_rir = _phase_target_rir(week)
+    for item in warmups:
+        if item.weight is not None and item.weight <= 0:
+            raise HTTPException(400, "Warm-up weights must be positive")
+        if item.reps is not None and item.reps <= 0:
+            raise HTTPException(400, "Warm-up reps must be positive")
+        item.rir = None
+    ordered = warmups + working
+    for index, item in enumerate(ordered):
+        item.set_order = index
+    weight = previous_working[0].weight
     if weight is None or weight <= 0:
         raise HTTPException(400, "Missing saved primary-lift starting weight")
-    for index in range(3, 6):
-        item = ordered[index]
+    recalculate = False
+    for index, item in enumerate(working):
+        old = previous_working[index]
+        # Keep saved weights unless a newly completed set changes the target.
+        # An accepted ML recommendation is already saved in the database.
+        if old.completed or item.completed or item.rir is not None:
+            weight = old.weight
+            recalculate = False
+        elif not recalculate:
+            weight = old.weight
         item.weight = weight
-        item.reps = prescription[0]
+        # Preserve actual reps for failed attempts, including zero reps.
+        if item.rir == -1:
+            if item.completed and (item.reps is None or item.reps >= prescription[1]):
+                raise HTTPException(
+                    400, "Failed sets require fewer reps than prescribed")
+        else:
+            item.reps = prescription[1]
         if item.completed:
             if item.rir is None:
                 raise HTTPException(
                     400, "Completed primary working sets require RIR")
+            recalculate = not old.completed or item.rir != old.rir
             weight = _next_weight(weight, item.rir, target_rir)
     return ordered
+
+
+# Bring an untouched saved target lift up to the current phase prescription.
+# Keep historical workouts, logged sets, and secondary/accessory exercises intact.
+def _sync_unstarted_primary_prescription(database, program, session, week):
+    if (program.template_id != "strength_12_week_v1" or
+            session.status == "completed" or
+            session.primary_session not in ("A", "B", "C")):
+        return False
+    prescription = _prescription(week, session.primary_session)
+    if prescription is None:
+        return False
+    primary = next((exercise for exercise in session.exercises
+                    if exercise.is_primary and
+                    exercise.exercise_name.lower() == program.lift.lower()), None)
+    if primary is None:
+        return False
+    ordered = sorted(primary.sets, key=lambda item: item.set_order)
+    working = [item for item in ordered if item.set_type == "working"]
+    warmups = [item for item in ordered if item.set_type == "warmup"]
+    if len(working) == prescription[0] and all(
+            item.reps == prescription[1] for item in working):
+        return False
+    # If anything has been logged anywhere in the session, leave it alone.
+    if any(item.completed or item.rir is not None
+           for exercise in session.exercises for item in exercise.sets):
+        return False
+    if not working:
+        return False
+    start_weight = working[0].weight
+    if start_weight is None or start_weight <= 0:
+        return False
+    # Retain the existing warm-ups, including user-entered values.
+    # Replace only the untouched target-lift working sets.
+    for item in working:
+        database.delete(item)
+    database.flush()
+    for index in range(prescription[0]):
+        database.add(WorkoutSet(
+            workout_exercise_id=primary.id,
+            set_order=max((item.set_order for item in warmups), default=-1) + 1 + index, set_type="working",
+            weight=start_weight, reps=prescription[1],
+            rir=None, completed=False))
+    database.flush()
+    database.expire(session, ["exercises"])
+    return True
+
+
+# Find the latest completed working set for an exercise in earlier workouts.
+def _previous_exercise_target(database, program_id, week, day, exercise_id):
+    history = database.execute(
+        select(WorkoutSet.weight, WorkoutSet.reps, WorkoutSet.rir)
+        .join(WorkoutExercise, WorkoutSet.workout_exercise_id == WorkoutExercise.id)
+        .join(WorkoutSession, WorkoutExercise.session_id == WorkoutSession.id)
+        .where(
+            WorkoutSession.program_id == program_id,
+            WorkoutExercise.exercise_id == exercise_id,
+            WorkoutExercise.is_primary == False,
+            WorkoutSet.set_type == "working",
+            WorkoutSet.completed == True,
+            WorkoutSet.weight.is_not(None),
+            WorkoutSet.reps.is_not(None),
+            (WorkoutSession.week_number * 7 +
+             WorkoutSession.day_of_week) < (week * 7 + day),
+        )
+        .order_by(WorkoutSession.week_number.desc(),
+                  WorkoutSession.day_of_week.desc(), WorkoutSet.set_order.desc())
+        .limit(1)
+    ).first()
+    if history is None:
+        return None
+    weight, reps, rir = history
+    # Use the same accessory RIR progression as the set logger.
+    if rir is None or weight <= 0 or rir == 2:
+        return weight
+    percentage = (-5 if rir <= 0 else -2.5 if rir == 1 else
+                  2.5 if rir == 3 else 5 if rir <= 5 else 7.5)
+    return _round_five(weight * (1 + percentage / 100))
 
 
 # Load a previously saved workout for a specific week and day.
@@ -904,11 +1015,39 @@ def get_individual_workout(
         if session is None:
             raise HTTPException(status_code=404, detail="Workout not found")
 
+        # Upgrade older untouched target-lift prescriptions on first open.
+        # If a workout contains any logged sets, preserve it as-is.
+        if _sync_unstarted_primary_prescription(database, program, session, week):
+            database.commit()
+            session = database.scalar(select(WorkoutSession).options(
+                selectinload(WorkoutSession.categories),
+                selectinload(WorkoutSession.exercises).selectinload(
+                    WorkoutExercise.sets),
+            ).where(WorkoutSession.id == session.id))
+
+        # Carry exercise targets forward only into empty, uncompleted sets.
+        # Existing entered weights and completed workouts are never modified.
+        if session.status != "completed":
+            changed = False
+            for exercise in session.exercises:
+                if exercise.is_primary:
+                    continue
+                target = _previous_exercise_target(
+                    database, program_id, week, day, exercise.exercise_id)
+                if target is None:
+                    continue
+                for item in exercise.sets:
+                    if item.set_type == "working" and not item.completed and item.weight is None:
+                        item.weight = target
+                        changed = True
+            if changed:
+                database.commit()
+
         return session
 
 
-# Copy the current workout structure to matching days in later weeks.
-# Existing completed workouts or workouts with recorded data are never changed.
+# Apply added exercises to the remaining workouts in the current training phase.
+# Existing exercises, logged sets, and primary-lift prescriptions are left alone.
 @app.post("/programs/{program_id}/weeks/{week}/days/{day}/workout/apply-future")
 def apply_workout_structure_to_future(
     program_id: int,
@@ -936,69 +1075,96 @@ def apply_workout_structure_to_future(
             raise HTTPException(
                 status_code=404, detail="Save this workout first")
 
-        # Category names and exercise selection are templates; set entries are not.
         source_categories = sorted(
             source.categories, key=lambda c: c.category_order)
         if not source_categories:
             raise HTTPException(
                 status_code=400, detail="Workout has no saved categories")
 
+        # Keep the same exercise selection within a phase, not across all 12 weeks.
+        if program.template_id == "strength_12_week_v1":
+            phase_end = 4 if week <= 4 else 8 if week <= 8 else 11 if week <= 11 else 12
+        else:
+            phase_end = program.selected_weeks
+        phase_end = min(phase_end, program.selected_weeks)
+
         applied, skipped = [], []
-        for future_week in range(week + 1, program.selected_weeks + 1):
+        for future_week in range(week + 1, phase_end + 1):
             target = database.scalar(select(WorkoutSession).options(
+                selectinload(WorkoutSession.categories),
                 selectinload(WorkoutSession.exercises).selectinload(
                     WorkoutExercise.sets)
             ).where(WorkoutSession.program_id == program_id,
                     WorkoutSession.week_number == future_week,
                     WorkoutSession.day_of_week == day))
-            if target is not None:
-                # Never replace a finished workout or one with any entered set values.
-                has_logs = any(
-                    st.completed or st.weight is not None or st.reps is not None or st.rir is not None
-                    for ex in target.exercises for st in ex.sets
-                )
-                if target.status == "completed" or has_logs:
-                    skipped.append(future_week)
-                    continue
-                for ex in list(target.exercises):
-                    database.delete(ex)
-                for cat in database.scalars(select(WorkoutCategory).where(
-                    WorkoutCategory.session_id == target.id
-                )).all():
-                    database.delete(cat)
-                database.flush()
-            else:
-                target = WorkoutSession(
-                    program_id=program_id, week_number=future_week, day_of_week=day,
-                    workout_name=source.workout_name,
-                    primary_session=source.primary_session, status="in_progress"
-                )
-                database.add(target)
-                database.flush()
 
-            for cat in source_categories:
-                database.add(WorkoutCategory(
-                    session_id=target.id, name=cat.name, category_order=cat.category_order
-                ))
-            for ex in sorted(source.exercises, key=lambda item: item.exercise_order):
-                copy_ex = WorkoutExercise(
-                    session_id=target.id, exercise_id=ex.exercise_id,
-                    exercise_name=ex.exercise_name, muscle_group=ex.muscle_group,
-                    category_name=ex.category_name, exercise_order=ex.exercise_order,
-                    is_primary=ex.is_primary
-                )
-                database.add(copy_ex)
+            # Completed workouts are history and should not be modified.
+            if target is not None and target.status == "completed":
+                skipped.append(future_week)
+                continue
+
+            if target is None:
+                scheduled = database.scalar(select(WorkoutDay).where(
+                    WorkoutDay.program_id == program_id,
+                    WorkoutDay.day_of_week == day))
+                if (program.template_id == "strength_12_week_v1"
+                        and scheduled is not None
+                        and scheduled.primary_session in ("A", "B", "C")):
+                    # Let the existing backend create the correct primary prescription.
+                    target = _create_primary_workout(
+                        database, program, future_week, day, scheduled)
+                if target is None:
+                    target = WorkoutSession(
+                        program_id=program_id, week_number=future_week,
+                        day_of_week=day, workout_name=source.workout_name,
+                        primary_session=source.primary_session, status="in_progress")
+                    database.add(target)
+                    database.flush()
+
+            # Add missing categories without renaming or removing existing ones.
+            existing_categories = {cat.name for cat in target.categories}
+            for category in source_categories:
+                if category.name not in existing_categories:
+                    database.add(WorkoutCategory(
+                        session_id=target.id, name=category.name,
+                        category_order=category.category_order))
+                    existing_categories.add(category.name)
+
+            # Add missing secondary/accessory exercises only. Never copy the primary lift.
+            existing_exercise_ids = {ex.exercise_id for ex in target.exercises}
+            next_order = max(
+                (ex.exercise_order for ex in target.exercises), default=-1) + 1
+            changed = False
+            for exercise in sorted(source.exercises, key=lambda ex: ex.exercise_order):
+                if exercise.is_primary or exercise.exercise_id in existing_exercise_ids:
+                    continue
+                new_exercise = WorkoutExercise(
+                    session_id=target.id, exercise_id=exercise.exercise_id,
+                    exercise_name=exercise.exercise_name,
+                    muscle_group=exercise.muscle_group,
+                    category_name=exercise.category_name,
+                    exercise_order=next_order, is_primary=False)
+                database.add(new_exercise)
                 database.flush()
-                # Future weeks start with fresh, uncompleted sets, not recorded values.
-                for st in sorted(ex.sets, key=lambda item: item.set_order):
+                next_order += 1
+                existing_exercise_ids.add(exercise.exercise_id)
+
+                # Carry the planned set structure, but never copy completed logs or weights.
+                for workout_set in sorted(exercise.sets, key=lambda st: st.set_order):
                     database.add(WorkoutSet(
-                        workout_exercise_id=copy_ex.id, set_order=st.set_order,
-                        set_type=st.set_type, weight=None, reps=None, rir=None,
-                        completed=False
-                    ))
-            applied.append(future_week)
+                        workout_exercise_id=new_exercise.id,
+                        set_order=workout_set.set_order,
+                        set_type=workout_set.set_type,
+                        weight=None, reps=workout_set.reps,
+                        rir=None, completed=False))
+                changed = True
+
+            if changed:
+                applied.append(future_week)
+
         database.commit()
-        return {"applied_weeks": applied, "skipped_weeks": skipped}
+        return {"applied_weeks": applied, "skipped_weeks": skipped,
+                "phase_end_week": phase_end}
 
 
 # Create or update a workout and its exercise logs.
@@ -1122,13 +1288,13 @@ def save_individual_workout(
                     )
 
                 if item.completed:
-                    if item.weight is None or item.reps is None or item.reps < 1:
+                    if item.weight is None or item.reps is None or (item.reps < 1 and item.rir != -1):
                         raise HTTPException(
                             status_code=400,
                             detail="Completed sets require weight and positive reps",
                         )
 
-                    if item.set_type == "working" and item.rir is None:
+                    if exercise.is_primary and item.set_type == "working" and item.rir is None:
                         raise HTTPException(
                             status_code=400,
                             detail="Completed working sets require RIR",
@@ -1277,17 +1443,17 @@ def _populate_next_primary(database, program, session, week, day):
         return "skipped"
     working = sorted((st for st in primary.sets if st.set_type ==
                      "working"), key=lambda st: st.set_order)
-    if len(working) != 3 or any(not st.completed or st.weight is None or st.weight <= 0 or
-                                st.reps is None or st.reps <= 0 or st.rir is None for st in working):
+    if len(working) != current[0] or any(not st.completed or st.weight is None or st.weight <= 0 or
+                                         st.reps is None or (st.reps <= 0 and st.rir != -1) or st.rir is None for st in working):
         raise HTTPException(
-            400, "Complete all three primary working sets with RIR before finishing")
+            400, f"Complete all {current[0]} target-lift working sets with RIR before finishing")
     # The final working set reflects the latest intra-workout RIR adjustment.
     last = working[-1]
-    target_rir = 3 if week <= 4 else 2 if week <= 11 else 4
+    target_rir = _phase_target_rir(week)
     adjusted = _next_weight(last.weight, last.rir, target_rir)
     # Carry the performance-adjusted weight into the next phase, respecting its
     # intended intensity change. Avoid extrapolating a max attempt in week 12.
-    next_weight = max(5, round(adjusted * upcoming[1] / current[1] / 5) * 5)
+    next_weight = max(5, round(adjusted * upcoming[2] / current[2] / 5) * 5)
     next_day = database.scalar(select(WorkoutDay).where(
         WorkoutDay.program_id == program.id, WorkoutDay.day_of_week == day))
     if next_day is None or next_day.primary_session != letter:
@@ -1334,7 +1500,7 @@ def _populate_next_primary(database, program, session, week, day):
         database.flush()
     warmups = [(round(next_weight * factor / 5) * 5, reps)
                for factor, reps in ((.4, 8), (.6, 5), (.8, 3))]
-    for index, (weight, reps) in enumerate(warmups + [(next_weight, upcoming[0])] * 3):
+    for index, (weight, reps) in enumerate(warmups + [(next_weight, upcoming[1])] * upcoming[0]):
         database.add(WorkoutSet(workout_exercise_id=target_primary.id,
                                 set_order=index, set_type="warmup" if index < 3 else "working",
                                 weight=weight, reps=reps, rir=None, completed=False))
@@ -1436,9 +1602,9 @@ def complete_individual_workout(
                 (e for e in session.exercises if e.is_primary), None)
             working = [st for st in primary.sets if st.set_type ==
                        "working"] if primary else []
-            if len(working) != 3 or not all(st.completed and st.rir is not None for st in working):
+            if len(working) != _prescription(week, session.primary_session)[0] or not all(st.completed and st.rir is not None for st in working):
                 raise HTTPException(
-                    400, "Complete all three primary working sets before finishing")
+                    400, "Complete every prescribed target-lift working set before finishing")
 
         # Mark the workout as completed and record the timestamp.
         session.status = "completed"
