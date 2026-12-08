@@ -38,6 +38,7 @@ export default function WorkoutSplitOverview() {
   const [selectedWeek, setSelectedWeek] = useState(1);
   const [totalWeeks, setTotalWeeks] = useState(1);
   const [days, setDays] = useState<DraggableWorkoutDay[]>([]);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -161,7 +162,6 @@ export default function WorkoutSplitOverview() {
     });
   }
 
-
   // Save the weekly schedule without navigating away.
   async function autoSaveSplit(updatedDays: DraggableWorkoutDay[]) {
     if (!hasValidPrimarySessions(updatedDays)) {
@@ -200,9 +200,6 @@ export default function WorkoutSplitOverview() {
       );
     }
   }
-
-
-
 
   // Rearrange workouts, update weekdays, and automatically save.
   function handleReorder(reorderedDays: DraggableWorkoutDay[]) {
@@ -260,14 +257,13 @@ export default function WorkoutSplitOverview() {
     saveQueueRef.current = saveOperation;
   }
 
-
-
   // Save the complete weekly schedule.
   async function handleSaveSplit() {
     if (saving || pendingSavesRef.current > 0) {
       Alert.alert("Saving Schedule", "Please wait for the latest changes to finish saving.");
       return;
     }
+
     if (!hasValidPrimarySessions(days)) {
       Alert.alert(
         "Incomplete Workout Split",
@@ -332,6 +328,7 @@ export default function WorkoutSplitOverview() {
     }
   }
 
+  // Display a loading indicator while fetching the schedule.
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
@@ -340,150 +337,148 @@ export default function WorkoutSplitOverview() {
     );
   }
 
-  
-return (
-  <GestureHandlerRootView style={styles.container}>
-    
-    
-    <DraggableFlatList<DraggableWorkoutDay>
-      data={days}
-      keyExtractor={(item: DraggableWorkoutDay) => item.dragId}
-      activationDistance={12}
-      onDragEnd={({ data }: { data: DraggableWorkoutDay[] }) =>
-        handleReorder(data)
-      }
-      contentContainerStyle={styles.contentContainer}
-      ListHeaderComponent={
-        <>
-          <TouchableOpacity onPress={() => programId ? router.replace({ pathname: "/program/[id]", params: { id: String(programId) } }) : router.replace("/programs")}>
-            <Text style={styles.backText}>‹ Back</Text>
-          </TouchableOpacity>
+  return (
+    <GestureHandlerRootView style={styles.container}>
 
-
-
-          <Text style={styles.title}>Weekly Workout Split</Text>
-
-          <Text style={styles.subtitle}>
-            {lift} Progression
-          </Text>
-
-          <Text style={styles.description}>
-            Tap a workout to customize it, or press and hold the
-            handle to rearrange your weekly schedule.
-            Changes are saved automatically.
-          </Text>
-
-          <View style={styles.summaryCard}>
-            <Text style={styles.summaryLabel}>
-              Primary Lift Sessions
-            </Text>
-
-            <Text style={styles.summaryValue}>
-              {days.filter(
-                (day) => day.primary_session !== null
-              ).length} / 3
-            </Text>
-          </View>
-
-          <View style={styles.weekNavigation}>
-            <TouchableOpacity onPress={() => setSelectedWeek((week) => Math.max(1, week - 1))} disabled={selectedWeek === 1}>
-              <Text style={[styles.weekArrow, selectedWeek === 1 && styles.weekArrowDisabled]}>‹</Text>
+      <DraggableFlatList<DraggableWorkoutDay>
+        data={days}
+        keyExtractor={(item: DraggableWorkoutDay) => item.dragId}
+        activationDistance={12}
+        onDragEnd={({ data }: { data: DraggableWorkoutDay[] }) =>
+          handleReorder(data)
+        }
+        contentContainerStyle={styles.contentContainer}
+        ListHeaderComponent={
+          <>
+            <TouchableOpacity onPress={() => programId ? router.replace({ pathname: "/program/[id]", params: { id: String(programId) } }) : router.replace("/programs")}>
+              <Text style={styles.backText}>‹ Back</Text>
             </TouchableOpacity>
-            <View style={{ alignItems: "center" }}>
-              <Text style={styles.weekHeading}>Week {selectedWeek} of {totalWeeks}</Text>
-              {startDate ? <Text style={styles.weekDates}>{formatProgramDate(scheduledWorkoutDate(startDate, selectedWeek, 0))} – {formatProgramDate(scheduledWorkoutDate(startDate, selectedWeek, 6))}</Text> : null}
-            </View>
-            <TouchableOpacity onPress={() => setSelectedWeek((week) => Math.min(totalWeeks, week + 1))} disabled={selectedWeek === totalWeeks}>
-              <Text style={[styles.weekArrow, selectedWeek === totalWeeks && styles.weekArrowDisabled]}>›</Text>
-            </TouchableOpacity>
-          </View>
-          <Text style={styles.sectionTitle}>
-            Your Weekly Schedule
-          </Text>
-        </>
-      }
-      renderItem={({
-        item,
-        drag,
-        isActive,
-      }: RenderItemParams<DraggableWorkoutDay>) => (
-        <View
-          style={[
-            styles.dayCard,
-            isActive && styles.draggingCard,
-          ]}
-        >
-          <TouchableOpacity
-            style={styles.dayInfo}
-            onPress={() => handleEditDay(item.day_of_week)}
-            disabled={isActive}
-          >
-            <Text style={styles.dayName}>
-              {WEEKDAYS[item.day_of_week]}{startDate ? ` ${formatProgramDate(scheduledWorkoutDate(startDate, selectedWeek, item.day_of_week))}` : ""}
+
+            <Text style={styles.title}>Weekly Workout Split</Text>
+
+            <Text style={styles.subtitle}>
+              {lift} Progression
             </Text>
 
-            <Text style={styles.workoutName}>
-              {item.workout_name}
+            <Text style={styles.description}>
+              Tap a workout to customize it, or press and hold the
+              handle to rearrange your weekly schedule.
+              Changes are saved automatically.
             </Text>
 
-            {item.primary_session !== null && (
-              <Text style={styles.primaryLabel}>
-                Primary Session {item.primary_session}
+            <View style={styles.summaryCard}>
+              <Text style={styles.summaryLabel}>
+                Primary Lift Sessions
               </Text>
-            )}
-          </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.dragHandle}
-            onLongPress={drag}
-            delayLongPress={150}
-            disabled={isActive}
-          >
-            <Text style={styles.dragIcon}>☰</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-      ListFooterComponent={
-        <>
-          {hasAdjacentPrimaryDays(days) && (
-            <View style={styles.warningCard}>
-              <Text style={styles.warningText}>
-                Recovery Warning: Two primary lift sessions are
-                scheduled on consecutive days. Consider allowing
-                at least one day between them.
+              <Text style={styles.summaryValue}>
+                {days.filter(
+                  (day) => day.primary_session !== null
+                ).length} / 3
               </Text>
             </View>
-          )}
 
-          <TouchableOpacity
-            style={{ backgroundColor: "#3478f6", padding: 17, borderRadius: 12, alignItems: "center", marginTop: 22 }}
-            onPress={() => void handleSaveSplit()}
-            disabled={saving || pendingSavesRef.current > 0}
-          >
-            <Text style={{ color: "#fff", fontWeight: "bold", fontSize: 17 }}>
-              {saving || pendingSavesRef.current > 0 ? "Saving..." : "Save Program"}
+            {/* Select the week and display its scheduled dates. */}
+            <View style={styles.weekNavigation}>
+              <TouchableOpacity onPress={() => setSelectedWeek((week) => Math.max(1, week - 1))} disabled={selectedWeek === 1}>
+                <Text style={[styles.weekArrow, selectedWeek === 1 && styles.weekArrowDisabled]}>‹</Text>
+              </TouchableOpacity>
+              <View style={{ alignItems: "center" }}>
+                <Text style={styles.weekHeading}>Week {selectedWeek} of {totalWeeks}</Text>
+                {startDate ? <Text style={styles.weekDates}>{formatProgramDate(scheduledWorkoutDate(startDate, selectedWeek, 0))} – {formatProgramDate(scheduledWorkoutDate(startDate, selectedWeek, 6))}</Text> : null}
+              </View>
+              <TouchableOpacity onPress={() => setSelectedWeek((week) => Math.min(totalWeeks, week + 1))} disabled={selectedWeek === totalWeeks}>
+                <Text style={[styles.weekArrow, selectedWeek === totalWeeks && styles.weekArrowDisabled]}>›</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.sectionTitle}>
+              Your Weekly Schedule
             </Text>
-          </TouchableOpacity>
+          </>
+        }
+        renderItem={({
+          item,
+          drag,
+          isActive,
+        }: RenderItemParams<DraggableWorkoutDay>) => (
+          <View
+            style={[
+              styles.dayCard,
+              isActive && styles.draggingCard,
+            ]}
+          >
+            <TouchableOpacity
+              style={styles.dayInfo}
+              onPress={() => handleEditDay(item.day_of_week)}
+              disabled={isActive}
+            >
+              <Text style={styles.dayName}>
+                {WEEKDAYS[item.day_of_week]}{startDate ? ` ${formatProgramDate(scheduledWorkoutDate(startDate, selectedWeek, item.day_of_week))}` : ""}
+              </Text>
 
-          <View style={styles.saveStatusContainer}>
-            {saving ? (
-              <>
-                <ActivityIndicator size="small" color="#3478f6" />
-                <Text style={styles.saveStatusText}>
-                  Saving schedule...
+              <Text style={styles.workoutName}>
+                {item.workout_name}
+              </Text>
+
+              {item.primary_session !== null && (
+                <Text style={styles.primaryLabel}>
+                  Primary Session {item.primary_session}
                 </Text>
-              </>
-            ) : (
-              <Text style={styles.saveStatusText}>
-                Schedule saved automatically after rearranging.
-              </Text>
-            )}
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.dragHandle}
+              onLongPress={drag}
+              delayLongPress={150}
+              disabled={isActive}
+            >
+              <Text style={styles.dragIcon}>☰</Text>
+            </TouchableOpacity>
           </View>
-        </>
-      }
-    />
-  </GestureHandlerRootView>
-);
+        )}
+        ListFooterComponent={
+          <>
+            {/* Warn the user when primary sessions are on consecutive days. */}
+            {hasAdjacentPrimaryDays(days) && (
+              <View style={styles.warningCard}>
+                <Text style={styles.warningText}>
+                  Recovery Warning: Two primary lift sessions are
+                  scheduled on consecutive days. Consider allowing
+                  at least one day between them.
+                </Text>
+              </View>
+            )}
+
+            <TouchableOpacity
+              style={{ backgroundColor: "#3478f6", padding: 17, borderRadius: 12, alignItems: "center", marginTop: 22 }}
+              onPress={() => void handleSaveSplit()}
+              disabled={saving || pendingSavesRef.current > 0}
+            >
+              <Text style={{ color: "#fff", fontWeight: "bold", fontSize: 17 }}>
+                {saving || pendingSavesRef.current > 0 ? "Saving..." : "Save Program"}
+              </Text>
+            </TouchableOpacity>
+
+            <View style={styles.saveStatusContainer}>
+              {saving ? (
+                <>
+                  <ActivityIndicator size="small" color="#3478f6" />
+                  <Text style={styles.saveStatusText}>
+                    Saving schedule...
+                  </Text>
+                </>
+              ) : (
+                <Text style={styles.saveStatusText}>
+                  Schedule saved automatically after rearranging.
+                </Text>
+              )}
+            </View>
+          </>
+        }
+      />
+    </GestureHandlerRootView>
+  );
 
 }
 
@@ -492,38 +487,45 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#111111",
   },
+
   contentContainer: {
     paddingHorizontal: 24,
     paddingTop: 65,
     paddingBottom: 50,
   },
+
   loadingContainer: {
     flex: 1,
     backgroundColor: "#111111",
     justifyContent: "center",
     alignItems: "center",
   },
+
   backText: {
     color: "#3478f6",
     fontSize: 18,
     marginBottom: 25,
   },
+
   title: {
     color: "#ffffff",
     fontSize: 30,
     fontWeight: "bold",
   },
+
   subtitle: {
     color: "#aaaaaa",
     fontSize: 16,
     marginTop: 8,
   },
+
   description: {
     color: "#888888",
     fontSize: 14,
     marginTop: 8,
     marginBottom: 25,
   },
+
   summaryCard: {
     backgroundColor: "#222222",
     padding: 18,
@@ -532,16 +534,19 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
+
   summaryLabel: {
     color: "#ffffff",
     fontSize: 15,
     fontWeight: "600",
   },
+
   summaryValue: {
     color: "#3478f6",
     fontSize: 18,
     fontWeight: "bold",
   },
+
   sectionTitle: {
     color: "#ffffff",
     fontSize: 20,
@@ -549,6 +554,7 @@ const styles = StyleSheet.create({
     marginTop: 30,
     marginBottom: 15,
   },
+
   dayCard: {
     backgroundColor: "#222222",
     padding: 18,
@@ -558,40 +564,48 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
+
   dayInfo: {
     flex: 1,
   },
+
   dayName: {
     color: "#aaaaaa",
     fontSize: 13,
     marginBottom: 5,
   },
+
   workoutName: {
     color: "#ffffff",
     fontSize: 17,
     fontWeight: "600",
   },
+
   primaryLabel: {
     color: "#3478f6",
     fontSize: 13,
     marginTop: 5,
   },
+
   chevron: {
     color: "#888888",
     fontSize: 28,
     marginLeft: 10,
   },
+
   warningCard: {
     backgroundColor: "#332a1c",
     padding: 15,
     borderRadius: 10,
     marginTop: 20,
   },
+
   warningText: {
     color: "#ffcc80",
     fontSize: 14,
     lineHeight: 20,
   },
+
   saveButton: {
     backgroundColor: "#3478f6",
     padding: 17,
@@ -599,14 +613,17 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginTop: 30,
   },
+
   saveButtonDisabled: {
     opacity: 0.5,
   },
+
   saveButtonText: {
     color: "#ffffff",
     fontSize: 17,
     fontWeight: "bold",
   },
+
   // Highlight the workout currently being dragged.
   draggingCard: {
     backgroundColor: "#303a50",
@@ -622,16 +639,44 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
 
-  weekNavigation: { backgroundColor: "#222222", borderRadius: 12, padding: 14, marginTop: 18, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  weekArrow: { color: "#3478f6", fontSize: 32, paddingHorizontal: 12 },
-  weekArrowDisabled: { color: "#555555" },
-  weekHeading: { color: "#ffffff", fontSize: 18, fontWeight: "bold" },
-  weekDates: { color: "#aaaaaa", fontSize: 12, marginTop: 4 },
+  weekNavigation: {
+    backgroundColor: "#222222",
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 18,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+
+  weekArrow: {
+    color: "#3478f6",
+    fontSize: 32,
+    paddingHorizontal: 12,
+  },
+
+  weekArrowDisabled: {
+    color: "#555555",
+  },
+
+  weekHeading: {
+    color: "#ffffff",
+    fontSize: 18,
+    fontWeight: "bold",
+  },
+
+  weekDates: {
+    color: "#aaaaaa",
+    fontSize: 12,
+    marginTop: 4,
+  },
+
   dragIcon: {
     color: "#888888",
     fontSize: 24,
     fontWeight: "bold",
   },
+
   // Display the automatic save status.
   saveStatusContainer: {
     flexDirection: "row",

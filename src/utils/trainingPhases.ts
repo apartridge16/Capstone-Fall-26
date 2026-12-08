@@ -1,5 +1,5 @@
 // Shared training-phase definitions for Strength AI program templates.
-// Phase labels only: workout prescriptions are added in a later step.
+// Phase labels and week ranges are separate from workout prescriptions.
 export type TrainingPhase = {
     id: string;
     name: string;
@@ -8,8 +8,10 @@ export type TrainingPhase = {
     description: string;
 };
 
+// Identifier for the standardized 12-week program.
 export const STRENGTH_12_WEEK_TEMPLATE_ID = "strength_12_week_v1";
 
+// Define the week ranges and descriptions for each phase.
 export const STRENGTH_12_WEEK_PHASES: readonly TrainingPhase[] = [
     { id: "foundation", name: "Foundation", startWeek: 1, endWeek: 4, description: "Build training volume, practice technique, and establish working weights." },
     { id: "strength", name: "Strength", startWeek: 5, endWeek: 8, description: "Build strength with progressively heavier training." },

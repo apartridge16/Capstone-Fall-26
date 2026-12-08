@@ -1,3 +1,5 @@
+# SQLAlchemy models for the Strength AI database.
+
 from datetime import date, datetime, timezone
 
 from sqlalchemy import (JSON, Boolean, CheckConstraint, Date, DateTime, Float,
@@ -5,11 +7,15 @@ from sqlalchemy import (JSON, Boolean, CheckConstraint, Date, DateTime, Float,
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
+# Database base model
+# -------------------
 # Base class for our database models.
 class Base(DeclarativeBase):
     pass
 
 
+# User accounts
+# -------------
 # Store registered Strength AI users.
 class User(Base):
     __tablename__ = "users"
@@ -37,6 +43,8 @@ class User(Base):
     )
 
 
+# Strength progression programs
+# -----------------------------
 # Store strength progression programs created by users.
 class Program(Base):
     __tablename__ = "programs"
@@ -53,6 +61,7 @@ class Program(Base):
         index=True,
     )
 
+    # Store the target lift and the starting and goal personal records.
     lift: Mapped[str] = mapped_column(
         String(50),
         nullable=False,
@@ -73,6 +82,7 @@ class Program(Base):
         nullable=False,
     )
 
+    # Store the recommended and selected program durations.
     recommended_weeks: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
@@ -97,6 +107,7 @@ class Program(Base):
         nullable=False,
     )
 
+    # Keep the original and current attainability scores separate.
     initial_attainability: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
@@ -107,6 +118,7 @@ class Program(Base):
         nullable=False,
     )
 
+    # Track whether the program is saved, active, paused, or completed.
     status: Mapped[str] = mapped_column(
         String(20),
         default="saved",
@@ -119,6 +131,8 @@ class Program(Base):
         nullable=False,
     )
 
+# Weekly workout schedules
+# ------------------------
 # Store the weekly workout split for a strength progression program.
 
 
@@ -180,6 +194,8 @@ class WorkoutDay(Base):
     )
 
 
+# Individual workout sessions
+# ---------------------------
 # Store an individual workout for a specific program, week, and day.
 class WorkoutSession(Base):
     __tablename__ = "workout_sessions"
@@ -261,6 +277,7 @@ class WorkoutSession(Base):
         nullable=True,
     )
 
+    # Load categories and exercises in their saved display order.
     categories: Mapped[list["WorkoutCategory"]] = relationship(
         "WorkoutCategory", cascade="all, delete-orphan",
         order_by="WorkoutCategory.category_order",
@@ -274,6 +291,8 @@ class WorkoutSession(Base):
     )
 
 
+# Workout exercises
+# -----------------
 # Store each exercise added to an individual workout.
 class WorkoutExercise(Base):
     __tablename__ = "workout_exercises"
@@ -339,6 +358,8 @@ class WorkoutExercise(Base):
     )
 
 
+# Exercise sets
+# -------------
 # Store individual warm-up and working sets for each exercise.
 class WorkoutSet(Base):
     __tablename__ = "workout_sets"
@@ -359,6 +380,7 @@ class WorkoutSet(Base):
             name="ck_workout_set_reps",
         ),
 
+        # RIR of -1 represents a failed set; null means no RIR was entered.
         CheckConstraint(
             "rir IS NULL OR (rir = -1 OR (rir >= 0 AND rir <= 10))",
             name="ck_workout_set_rir",
@@ -418,6 +440,8 @@ class WorkoutSet(Base):
     )
 
 
+# Workout categories
+# ------------------
 # Persist editable category names, including categories without exercises.
 class WorkoutCategory(Base):
     __tablename__ = "workout_categories"
@@ -435,24 +459,31 @@ class WorkoutCategory(Base):
     category_order: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+# ML readiness check-ins
+# ----------------------
 # Store one pre-workout check-in per workout without changing existing tables.
 class WorkoutMLCheckIn(Base):
     __tablename__ = "workout_ml_checkins"
 
+    # Use the workout session ID as the primary key to allow one check-in per workout.
     session_id: Mapped[int] = mapped_column(
         ForeignKey("workout_sessions.id", ondelete="CASCADE"), primary_key=True)
+    # Store the readiness values entered by the user.
     sleep_hours: Mapped[float] = mapped_column(Float, nullable=False)
     fatigue_1_5: Mapped[int] = mapped_column(Integer, nullable=False)
     soreness_1_5: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Store the remaining inputs used by the model.
     estimated_1rm: Mapped[float] = mapped_column(Float, nullable=False)
     prescribed_reps: Mapped[int] = mapped_column(Integer, nullable=False)
     target_rir: Mapped[int] = mapped_column(Integer, nullable=False)
     previous_completion_rate: Mapped[float] = mapped_column(
         Float, nullable=False)
+    # Store the recommendation and its estimated probability of success.
     weight_lb: Mapped[int] = mapped_column(Integer, nullable=False)
     estimated_success_probability: Mapped[float] = mapped_column(
         Float, nullable=False)
     meets_threshold: Mapped[bool] = mapped_column(Boolean, nullable=False)
     threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    # Track whether the user applied the recommended weight.
     applied_to_workout: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False)

@@ -10,6 +10,7 @@ export type Exercise = {
     legFocus?: LegFocus;
 };
 
+// Exercise bank used for manual selection and coach recommendations.
 export const EXERCISE_LIBRARY: Exercise[] = [
     // Chest
     { id: "barbell-bench-press", name: "Barbell Bench Press", muscleGroup: "Chest" },
@@ -108,6 +109,8 @@ export const EXERCISE_LIBRARY: Exercise[] = [
     { id: "farmer-carry", name: "Farmer Carry", muscleGroup: "Back" },
 
     // Legs
+
+    // Initial leg exercises
     { id: "barbell-back-squat", name: "Barbell Back Squat", muscleGroup: "Legs", legFocus: "quad-dominant" },
     { id: "front-squat", name: "Front Squat", muscleGroup: "Legs", legFocus: "quad-dominant" },
     { id: "leg-press", name: "Leg Press", muscleGroup: "Legs", legFocus: "quad-dominant" },
@@ -124,6 +127,8 @@ export const EXERCISE_LIBRARY: Exercise[] = [
     { id: "seated-calf-raise", name: "Seated Calf Raise", muscleGroup: "Legs", legFocus: "calves" },
     { id: "conventional-deadlift", name: "Conventional Deadlift", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
     { id: "sumo-deadlift", name: "Sumo Deadlift", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
+
+    // Quad-dominant exercises
     { id: "high-bar-back-squat", name: "High Bar Back Squat", muscleGroup: "Legs", legFocus: "quad-dominant" },
     { id: "low-bar-back-squat", name: "Low Bar Back Squat", muscleGroup: "Legs", legFocus: "quad-dominant" },
     { id: "pause-squat", name: "Pause Squat", muscleGroup: "Legs", legFocus: "quad-dominant" },
@@ -164,6 +169,8 @@ export const EXERCISE_LIBRARY: Exercise[] = [
     { id: "trx-assisted-squat", name: "TRX Assisted Squat", muscleGroup: "Legs", legFocus: "quad-dominant" },
     { id: "sled-push", name: "Sled Push", muscleGroup: "Legs", legFocus: "quad-dominant" },
     { id: "backward-sled-drag", name: "Backward Sled Drag", muscleGroup: "Legs", legFocus: "quad-dominant" },
+
+    // Hamstring-dominant exercises
     { id: "stiff-leg-deadlift", name: "Stiff Leg Deadlift", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
     { id: "dumbbell-romanian-deadlift", name: "Dumbbell Romanian Deadlift", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
     { id: "single-leg-romanian-deadlift", name: "Single Leg Romanian Deadlift", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
@@ -188,6 +195,8 @@ export const EXERCISE_LIBRARY: Exercise[] = [
     { id: "kettlebell-swing", name: "Kettlebell Swing", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
     { id: "cable-pull-through", name: "Cable Pull Through", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
     { id: "hamstring-walkout", name: "Hamstring Walkout", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
+
+    // Glute-dominant exercises
     { id: "barbell-hip-thrust", name: "Barbell Hip Thrust", muscleGroup: "Legs", legFocus: "glute-dominant" },
     { id: "dumbbell-hip-thrust", name: "Dumbbell Hip Thrust", muscleGroup: "Legs", legFocus: "glute-dominant" },
     { id: "single-leg-hip-thrust", name: "Single Leg Hip Thrust", muscleGroup: "Legs", legFocus: "glute-dominant" },
@@ -217,6 +226,8 @@ export const EXERCISE_LIBRARY: Exercise[] = [
     { id: "lateral-band-walk", name: "Lateral Band Walk", muscleGroup: "Legs", legFocus: "glute-dominant" },
     { id: "glute-medius-kickback", name: "Glute Medius Kickback", muscleGroup: "Legs", legFocus: "glute-dominant" },
     { id: "fire-hydrant", name: "Fire Hydrant", muscleGroup: "Legs", legFocus: "glute-dominant" },
+
+    // Calf exercises
     { id: "standing-machine-calf-raise", name: "Standing Machine Calf Raise", muscleGroup: "Legs", legFocus: "calves" },
     { id: "seated-machine-calf-raise", name: "Seated Machine Calf Raise", muscleGroup: "Legs", legFocus: "calves" },
     { id: "leg-press-calf-raise", name: "Leg Press Calf Raise", muscleGroup: "Legs", legFocus: "calves" },
@@ -233,6 +244,8 @@ export const EXERCISE_LIBRARY: Exercise[] = [
     { id: "tibialis-machine-raise", name: "Tibialis Machine Raise", muscleGroup: "Legs", legFocus: "calves" },
     { id: "banded-dorsiflexion", name: "Banded Dorsiflexion", muscleGroup: "Legs", legFocus: "calves" },
     { id: "jump-rope-calf-raise", name: "Jump Rope Calf Raise", muscleGroup: "Legs", legFocus: "calves" },
+
+    // Additional leg exercises
     { id: "trap-bar-deadlift", name: "Trap Bar Deadlift", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
     { id: "deficit-deadlift", name: "Deficit Deadlift", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
     { id: "paused-deadlift", name: "Paused Deadlift", muscleGroup: "Legs", legFocus: "hamstring-dominant" },
@@ -399,6 +412,7 @@ export const EXERCISE_LIBRARY: Exercise[] = [
 
 ];
 
+// Muscle groups displayed in the exercise selector.
 export const EXERCISE_MUSCLE_GROUPS = [
     "Chest",
     "Back",

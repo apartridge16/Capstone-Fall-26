@@ -29,7 +29,7 @@ import {
 
 import ExerciseSetLogger, { createDefaultSets, createSet, type WorkoutSet } from "../../../../../../components/ExerciseSetLogger";
 
-
+// Program details needed to generate the workout.
 type ProgramSummary = { lift: string; selected_weeks: number; starting_pr: number; template_id?: string | null };
 
 type WorkoutCategory = {
@@ -52,10 +52,12 @@ const DEFAULT_CATEGORY_NAMES = [
   "Additional Muscle Groups",
 ];
 
+// Create a category with a unique ID.
 function newCategory(name: string): WorkoutCategory {
   return { id: `category-${Date.now()}-${Math.random()}`, name, exercises: [] };
 }
 
+// Create an exercise entry with its initial sets.
 function newEntry(exercise: Exercise, isTargetLift = false, sets?: WorkoutSet[]): WorkoutEntry {
   return {
     key: `exercise-${Date.now()}-${Math.random()}`,
@@ -65,6 +67,7 @@ function newEntry(exercise: Exercise, isTargetLift = false, sets?: WorkoutSet[])
   };
 }
 
+// Workout data returned by the backend.
 type SavedWorkout = {
   status: string;
   categories?: Array<{ name: string; category_order: number }>;
@@ -86,6 +89,7 @@ type SavedWorkout = {
   }>;
 };
 
+// Restore saved sets in warm-up and working-set order.
 function restoreSets(sets: SavedWorkout["exercises"][number]["sets"]): WorkoutSet[] {
   return [...sets]
     .sort((a, b) => Number(a.set_type === "working") - Number(b.set_type === "working") || a.set_order - b.set_order)
@@ -107,21 +111,28 @@ export default function IndividualWorkout() {
     day: string;
   }>();
 
+  // Store the program and workout being displayed.
   const [program, setProgram] = useState<ProgramSummary | null>(null);
   const [workoutDay, setWorkoutDay] = useState<WorkoutDay | null>(null);
   const [loading, setLoading] = useState(true);
   const [categories, setCategories] = useState<WorkoutCategory[]>([]);
   const [workoutStatus, setWorkoutStatus] = useState("in_progress");
+
+  // Track unsaved changes and structural edits.
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [structurePending, setStructurePending] = useState(false);
   const [scopeDialogVisible, setScopeDialogVisible] = useState(false);
   const [scopeSaving, setScopeSaving] = useState(false);
+
+  // Prevent overlapping saves and track the latest saved version.
   const saveLock = useRef(false);
   const changeVersion = useRef(0);
   const savedVersion = useRef(0);
   const [autoSaveError, setAutoSaveError] = useState(false);
   const [autoSavePaused, setAutoSavePaused] = useState(false);
+
+  // Store readiness inputs and the ML recommendation.
   const [sleepHours, setSleepHours] = useState("");
   const [fatigue, setFatigue] = useState("");
   const [soreness, setSoreness] = useState("");
@@ -144,6 +155,7 @@ export default function IndividualWorkout() {
     : null;
   const primaryTargetRir = Number(week) <= 4 ? "3" : Number(week) <= 8 ? "2" : Number(week) <= 11 ? "1" : "4";
 
+  // State for editing categories and selecting exercises.
   const [categoryEditorVisible, setCategoryEditorVisible] = useState(false);
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [categoryDraft, setCategoryDraft] = useState("");
@@ -174,6 +186,7 @@ export default function IndividualWorkout() {
     }));
   }
 
+  // Mark changes for saving and track structural edits separately.
   function markDirty(structural = false) {
     if (structural) setStructurePending(true);
     changeVersion.current += 1;
@@ -181,6 +194,7 @@ export default function IndividualWorkout() {
     setDirty(true);
   }
 
+  // Update the sets for the selected exercise.
   function changeEntrySets(categoryId: string, entryKey: string, updater: SetStateAction<WorkoutSet[]>) {
     if (mlBusy) return;
     setCategories(current => current.map(category =>
@@ -200,6 +214,7 @@ export default function IndividualWorkout() {
   useEffect(() => {
     let active = true;
 
+    // Load the program, weekly split, and saved workout.
     async function loadWorkout() {
       try {
         const dayIndex = Number(day);
@@ -214,6 +229,7 @@ export default function IndividualWorkout() {
         }
 
         const token = await SecureStore.getItemAsync("access_token");
+
 
         if (!token) {
           router.replace("/sign-in");
@@ -274,6 +290,8 @@ export default function IndividualWorkout() {
           setWorkoutDay(selectedDay);
           if (savedWorkout) {
             setWorkoutStatus(savedWorkout.status);
+
+            // Restore the saved categories and their original order.
             const categoryNames = savedWorkout.categories?.length
               ? [...savedWorkout.categories].sort((a, b) => a.category_order - b.category_order).map(c => c.name)
               : Array.from(new Set([...DEFAULT_CATEGORY_NAMES, ...savedWorkout.exercises.map(e => e.category_name)]));
@@ -363,6 +381,7 @@ export default function IndividualWorkout() {
     setMlBusy(true);
     try {
       const token = await SecureStore.getItemAsync("access_token");
+
       if (!token) throw new Error("Please sign in again.");
       const response = await fetch(`${API_URL}/ml/programs/${programId}/weeks/${week}/days/${day}/recommend`, {
         method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -385,6 +404,7 @@ export default function IndividualWorkout() {
     setMlBusy(true);
     try {
       const token = await SecureStore.getItemAsync("access_token");
+
       if (!token) throw new Error("Please sign in again.");
       const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
       const response = await fetch(`${API_URL}/ml/programs/${programId}/weeks/${week}/days/${day}/apply`, {
@@ -415,6 +435,7 @@ export default function IndividualWorkout() {
     setCategoryEditorVisible(true);
   }
 
+  // Validate the category name before saving the change.
   function confirmCategoryEditor() {
     const name = categoryDraft.trim();
     if (!name || name.length > 100) {
@@ -432,6 +453,7 @@ export default function IndividualWorkout() {
     markDirty(true);
   }
 
+  // Confirm deletion and preserve the program target lift.
   function removeCategory(categoryId: string) {
     if (categories.length === 1) {
       Alert.alert("Category Required", "Each workout must have at least one category.");
@@ -455,6 +477,7 @@ export default function IndividualWorkout() {
     ]);
   }
 
+  // Reset the exercise filters before opening the selector.
   function openExerciseSelector(categoryId: string) {
     setActiveCategory(categoryId);
     setSelectedMuscleGroup("All");
@@ -463,6 +486,7 @@ export default function IndividualWorkout() {
     setExerciseModalVisible(true);
   }
 
+  // Add the selected exercise to the active category.
   function addExercise(exercise: Exercise) {
     setCategories(current => current.map(c => c.id === activeCategory
       ? { ...c, exercises: [...c.exercises, newEntry(exercise)] } : c));
@@ -549,6 +573,7 @@ export default function IndividualWorkout() {
     markDirty(true);
   }
 
+  // Create an exercise using the name entered by the user.
   function addCustomExercise() {
     const name = customExerciseName.trim();
     if (!name) {
@@ -558,6 +583,7 @@ export default function IndividualWorkout() {
     addExercise({ id: `custom-${Date.now()}`, name, muscleGroup: "Custom" });
   }
 
+  // Allow accessory exercises to be removed, but protect the target lift.
   function removeExercise(categoryId: string, entryKey: string) {
     const entry = categories.find(c => c.id === categoryId)?.exercises.find(e => e.key === entryKey);
     if (entry?.isTargetLift) {
@@ -569,267 +595,274 @@ export default function IndividualWorkout() {
     markDirty(true);
   }
 
-// Convert the UI's string values into the backend's numeric set fields.
-function serializeSets(sets: WorkoutSet[], isPrimary = false) {
-  return sets.map((set, index) => {
-    const weight = set.weight.trim() === "" ? null : Number(set.weight);
-    const reps = set.reps.trim() === "" ? null : Number(set.reps);
-    const rir = set.type === "warmup" || set.rir.trim() === ""
-      ? null
-      : Number(set.rir);
+  // Convert the UI's string values into the backend's numeric set fields.
+  function serializeSets(sets: WorkoutSet[], isPrimary = false) {
+    return sets.map((set, index) => {
+      const weight = set.weight.trim() === "" ? null : Number(set.weight);
+      const reps = set.reps.trim() === "" ? null : Number(set.reps);
+      const rir = set.type === "warmup" || set.rir.trim() === ""
+        ? null
+        : Number(set.rir);
 
-    if (
-      (weight !== null && (!Number.isFinite(weight) || weight < 0)) ||
-      (reps !== null && (!Number.isInteger(reps) || reps < 0)) ||
-      (rir !== null && (!Number.isFinite(rir) || (rir !== -1 && rir < 0) || rir > 10))
-    ) {
-      throw new Error("Check your set entries. Weight, reps, or RIR is invalid.");
-    }
-
-    if (set.completed && (
-      weight === null ||
-      reps === null || (reps <= 0 && rir !== -1) ||
-      (isPrimary && set.type === "working" && rir === null)
-    )) {
-      throw new Error("Completed sets require weight and reps. Primary working sets also require RIR.");
-    }
-
-    return {
-      set_order: index,
-      set_type: set.type,
-      weight,
-      reps,
-      rir,
-      completed: set.completed,
-    };
-  });
-}
-
-// Save the entire workout snapshot, including all exercises and sets.
-async function saveWorkoutSnapshot(): Promise<boolean> {
-  if (mlBusy || saveLock.current || !program || !workoutDay) return false;
-
-  saveLock.current = true;
-  const savingVersion = changeVersion.current;
-  setSaving(true);
-
-  try {
-    const token = await SecureStore.getItemAsync("access_token");
-    if (!token) throw new Error("Please sign in again.");
-
-    const exercises: Array<{
-      exercise_id: string;
-      exercise_name: string;
-      muscle_group: string;
-      category_name: string;
-      exercise_order: number;
-      is_primary: boolean;
-      sets: ReturnType<typeof serializeSets>;
-    }> = [];
-
-    for (const category of categories) {
-      for (const entry of category.exercises) {
-        exercises.push({
-          exercise_id: entry.exercise.id,
-          exercise_name: entry.exercise.name,
-          muscle_group: entry.exercise.muscleGroup,
-          category_name: category.name,
-          exercise_order: exercises.length,
-          is_primary: entry.isTargetLift,
-          sets: serializeSets(entry.sets, entry.isTargetLift),
-        });
+      if (
+        (weight !== null && (!Number.isFinite(weight) || weight < 0)) ||
+        (reps !== null && (!Number.isInteger(reps) || reps < 0)) ||
+        (rir !== null && (!Number.isFinite(rir) || (rir !== -1 && rir < 0) || rir > 10))
+      ) {
+        throw new Error("Check your set entries. Weight, reps, or RIR is invalid.");
       }
-    }
 
-    const response = await fetch(sessionUrl, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        categories: categories.map((category, index) => ({ name: category.name, category_order: index })),
-        workout_name: workoutDay.workout_name,
-        primary_session: workoutDay.primary_session,
-        exercises,
-      }),
+      if (set.completed && (
+        weight === null ||
+        reps === null || (reps <= 0 && rir !== -1) ||
+        (isPrimary && set.type === "working" && rir === null)
+      )) {
+        throw new Error("Completed sets require weight and reps. Primary working sets also require RIR.");
+      }
+
+      return {
+        set_order: index,
+        set_type: set.type,
+        weight,
+        reps,
+        rir,
+        completed: set.completed,
+      };
     });
+  }
 
-    if (!response.ok) {
-      const error = await response.json().catch(() => null);
-      throw new Error(error?.detail
-        ? typeof error.detail === "string" ? error.detail : JSON.stringify(error.detail)
-        : `Unable to save workout (HTTP ${response.status}).`);
-    }
+  // Save the entire workout snapshot, including all exercises and sets.
+  async function saveWorkoutSnapshot(): Promise<boolean> {
+    if (mlBusy || saveLock.current || !program || !workoutDay) return false;
 
-    if (savingVersion === changeVersion.current) {
-      if (isBackendPrescribed) {
-        const persisted: SavedWorkout = await response.json();
-        const authoritative = persisted.exercises.find(ex => ex.is_primary);
-        if (authoritative) {
-          setCategories(current => current.map(category => ({
-            ...category,
-            exercises: category.exercises.map(entry => entry.isTargetLift ? {
-              ...entry,
-              sets: entry.sets.map((set, index) => {
-                const serverSet = [...authoritative.sets].sort((a,b) => a.set_order - b.set_order)[index];
-                return serverSet ? { ...set,
-                  weight: serverSet.weight === null ? "" : String(serverSet.weight),
-                  reps: serverSet.reps === null ? "" : String(serverSet.reps),
-                } : set;
-              }),
-            } : entry),
-          })));
+    saveLock.current = true;
+    const savingVersion = changeVersion.current;
+    setSaving(true);
+
+    try {
+      const token = await SecureStore.getItemAsync("access_token");
+
+      if (!token) throw new Error("Please sign in again.");
+
+      // Prepare the exercises and their recorded sets for the backend.
+      const exercises: Array<{
+        exercise_id: string;
+        exercise_name: string;
+        muscle_group: string;
+        category_name: string;
+        exercise_order: number;
+        is_primary: boolean;
+        sets: ReturnType<typeof serializeSets>;
+      }> = [];
+
+      for (const category of categories) {
+        for (const entry of category.exercises) {
+          exercises.push({
+            exercise_id: entry.exercise.id,
+            exercise_name: entry.exercise.name,
+            muscle_group: entry.exercise.muscleGroup,
+            category_name: category.name,
+            exercise_order: exercises.length,
+            is_primary: entry.isTargetLift,
+            sets: serializeSets(entry.sets, entry.isTargetLift),
+          });
         }
       }
-      setDirty(false);
+
+      const response = await fetch(sessionUrl, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          categories: categories.map((category, index) => ({ name: category.name, category_order: index })),
+          workout_name: workoutDay.workout_name,
+          primary_session: workoutDay.primary_session,
+          exercises,
+        }),
+      });
+
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.detail
+          ? typeof error.detail === "string" ? error.detail : JSON.stringify(error.detail)
+          : `Unable to save workout (HTTP ${response.status}).`);
+      }
+
+      // Only clear unsaved changes if no newer edits were made.
+      if (savingVersion === changeVersion.current) {
+        if (isBackendPrescribed) {
+          const persisted: SavedWorkout = await response.json();
+          const authoritative = persisted.exercises.find(ex => ex.is_primary);
+          if (authoritative) {
+            setCategories(current => current.map(category => ({
+              ...category,
+              exercises: category.exercises.map(entry => entry.isTargetLift ? {
+                ...entry,
+                sets: entry.sets.map((set, index) => {
+                  const serverSet = [...authoritative.sets].sort((a,b) => a.set_order - b.set_order)[index];
+                  return serverSet ? { ...set,
+                    weight: serverSet.weight === null ? "" : String(serverSet.weight),
+                    reps: serverSet.reps === null ? "" : String(serverSet.reps),
+                  } : set;
+                }),
+              } : entry),
+            })));
+          }
+        }
+        setDirty(false);
+      }
+      savedVersion.current = savingVersion;
+      setAutoSaveError(false);
+      return true;
+    } catch (error) {
+      setAutoSaveError(true);
+      setAutoSavePaused(true);
+      Alert.alert("Save Failed", error instanceof Error ? error.message : "Unable to save workout.");
+      return false;
+    } finally {
+      saveLock.current = false;
+      setSaving(false);
     }
-    savedVersion.current = savingVersion;
-    setAutoSaveError(false);
-    return true;
-  } catch (error) {
-    setAutoSaveError(true);
-    setAutoSavePaused(true);
-    Alert.alert("Save Failed", error instanceof Error ? error.message : "Unable to save workout.");
-    return false;
-  } finally {
-    saveLock.current = false;
-    setSaving(false);
   }
-}
 
-// Finish only after the latest workout snapshot was saved successfully.
-async function finishWorkout() {
-  if (mlBusy || saveLock.current || structurePending || workoutStatus === "completed") return;
+  // Finish only after the latest workout snapshot was saved successfully.
+  async function finishWorkout() {
+    if (mlBusy || saveLock.current || structurePending || workoutStatus === "completed") return;
 
-  const saved = await saveWorkoutSnapshot();
-  if (!saved || changeVersion.current !== savedVersion.current) return;
-
-  saveLock.current = true;
-  setSaving(true);
-  try {
-    const token = await SecureStore.getItemAsync("access_token");
-    if (!token) throw new Error("Please sign in again.");
-
-    const response = await fetch(`${sessionUrl}/complete`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-
-    if (!response.ok) {
-      const error = await response.json().catch(() => null);
-      throw new Error(error?.detail
-        ? typeof error.detail === "string" ? error.detail : JSON.stringify(error.detail)
-        : `Unable to finish workout (HTTP ${response.status}).`);
-    }
-
-    setWorkoutStatus("completed");
-    const progression = response.headers.get("X-Progression-Status");
-    Alert.alert("Workout Completed", progression === "applied"
-      ? "Your next week's matching primary session has been calculated and saved."
-      : isBackendPrescribed && Number(week) < 12
-        ? "Workout saved. Next-week progression was not applied; check whether that workout already has recorded data."
-        : "Workout saved successfully.");
-  } catch (error) {
-    Alert.alert("Finish Failed", error instanceof Error ? error.message : "Unable to finish workout.");
-  } finally {
-    saveLock.current = false;
-    setSaving(false);
-  }
-}
-
-// Reopen a completed workout without deleting its recorded sets.
-async function markNotCompleted() {
-  if (saveLock.current || structurePending) return;
-  // Ensure any pending edits have reached the database first.
-  if (dirty) {
     const saved = await saveWorkoutSnapshot();
     if (!saved || changeVersion.current !== savedVersion.current) return;
-  }
-  saveLock.current = true;
-  setSaving(true);
-  try {
-    const token = await SecureStore.getItemAsync("access_token");
-    if (!token) throw new Error("Please sign in again.");
-    const response = await fetch(`${sessionUrl}/reopen`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => null);
-      throw new Error(typeof error?.detail === "string" ? error.detail : `Unable to reopen workout (HTTP ${response.status}).`);
-    }
-    setWorkoutStatus("in_progress");
-  } catch (error) {
-    Alert.alert("Reopen Failed", error instanceof Error ? error.message : "Unable to reopen workout.");
-  } finally {
-    saveLock.current = false;
-    setSaving(false);
-  }
-}
 
-// Save 1 second after the last edit. Never run overlapping PUT requests.
-useEffect(() => {
-  if (mlBusy || loading || !program || !workoutDay || !dirty || saving || autoSavePaused || structurePending) return;
-
-  const timer = setTimeout(() => {
-    void saveWorkoutSnapshot();
-  }, 1000);
-
-  return () => clearTimeout(timer);
-}, [loading, program, workoutDay, dirty, saving, autoSavePaused,
-    categories, structurePending, mlBusy]);
-
-// Show the scope confirmation immediately after a structural edit.
-useEffect(() => {
-  if (!structurePending || loading || scopeSaving || scopeDialogVisible) return;
-  setScopeDialogVisible(true);
-}, [structurePending, loading, scopeSaving, scopeDialogVisible]);
-
-async function confirmStructureScope(includeFuture: boolean) {
-  if (scopeSaving || saveLock.current) return;
-  setScopeSaving(true);
-  try {
-    // Save this week's structure and its existing logs first.
-    const saved = await saveWorkoutSnapshot();
-    if (!saved || savedVersion.current !== changeVersion.current) return;
-    if (includeFuture) {
+    saveLock.current = true;
+    setSaving(true);
+    try {
       const token = await SecureStore.getItemAsync("access_token");
+
       if (!token) throw new Error("Please sign in again.");
-      const response = await fetch(`${sessionUrl}/apply-future`, {
+
+      const response = await fetch(`${sessionUrl}/complete`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.detail
+          ? typeof error.detail === "string" ? error.detail : JSON.stringify(error.detail)
+          : `Unable to finish workout (HTTP ${response.status}).`);
+      }
+
+      setWorkoutStatus("completed");
+      const progression = response.headers.get("X-Progression-Status");
+      Alert.alert("Workout Completed", progression === "applied"
+        ? "Your next week's matching primary session has been calculated and saved."
+        : isBackendPrescribed && Number(week) < 12
+          ? "Workout saved. Next-week progression was not applied; check whether that workout already has recorded data."
+          : "Workout saved successfully.");
+    } catch (error) {
+      Alert.alert("Finish Failed", error instanceof Error ? error.message : "Unable to finish workout.");
+    } finally {
+      saveLock.current = false;
+      setSaving(false);
+    }
+  }
+
+  // Reopen a completed workout without deleting its recorded sets.
+  async function markNotCompleted() {
+    if (saveLock.current || structurePending) return;
+    // Ensure any pending edits have reached the database first.
+    if (dirty) {
+      const saved = await saveWorkoutSnapshot();
+      if (!saved || changeVersion.current !== savedVersion.current) return;
+    }
+    saveLock.current = true;
+    setSaving(true);
+    try {
+      const token = await SecureStore.getItemAsync("access_token");
+
+      if (!token) throw new Error("Please sign in again.");
+      const response = await fetch(`${sessionUrl}/reopen`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) {
         const error = await response.json().catch(() => null);
-        throw new Error(typeof error?.detail === "string" ? error.detail : "Unable to apply changes to future weeks.");
+        throw new Error(typeof error?.detail === "string" ? error.detail : `Unable to reopen workout (HTTP ${response.status}).`);
       }
-      const result: { applied_weeks: number[]; skipped_weeks: number[] } = await response.json();
-      Alert.alert("Future Workouts Updated",
-        `Added exercises to ${result.applied_weeks.length} remaining workout(s) in this phase.` +
-        (result.skipped_weeks.length ? ` Skipped completed weeks ${result.skipped_weeks.join(", ")}.` : ""));
+      setWorkoutStatus("in_progress");
+    } catch (error) {
+      Alert.alert("Reopen Failed", error instanceof Error ? error.message : "Unable to reopen workout.");
+    } finally {
+      saveLock.current = false;
+      setSaving(false);
     }
-    setStructurePending(false);
-    setScopeDialogVisible(false);
-  } catch (error) {
-    Alert.alert("Update Failed", error instanceof Error ? error.message : "Unable to update workouts.");
-  } finally {
-    setScopeSaving(false);
   }
-}
 
-// Filter exercises by muscle group and search text.
-const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
-  const matchesMuscleGroup =
-    selectedMuscleGroup === "All" ||
-    exercise.muscleGroup === selectedMuscleGroup;
+  // Save 1 second after the last edit. Never run overlapping PUT requests.
+  useEffect(() => {
+    if (mlBusy || loading || !program || !workoutDay || !dirty || saving || autoSavePaused || structurePending) return;
 
-  const matchesSearch = exercise.name
-    .toLowerCase()
-    .includes(searchText.toLowerCase());
+    const timer = setTimeout(() => {
+      void saveWorkoutSnapshot();
+    }, 1000);
 
-  return matchesMuscleGroup && matchesSearch;
-});
+    return () => clearTimeout(timer);
+  }, [loading, program, workoutDay, dirty, saving, autoSavePaused,
+      categories, structurePending, mlBusy]);
+
+  // Show the scope confirmation immediately after a structural edit.
+  useEffect(() => {
+    if (!structurePending || loading || scopeSaving || scopeDialogVisible) return;
+    setScopeDialogVisible(true);
+  }, [structurePending, loading, scopeSaving, scopeDialogVisible]);
+
+  // Save changes to this workout and optionally apply them to future weeks.
+  async function confirmStructureScope(includeFuture: boolean) {
+    if (scopeSaving || saveLock.current) return;
+    setScopeSaving(true);
+    try {
+      // Save this week's structure and its existing logs first.
+      const saved = await saveWorkoutSnapshot();
+      if (!saved || savedVersion.current !== changeVersion.current) return;
+      if (includeFuture) {
+        const token = await SecureStore.getItemAsync("access_token");
+
+        if (!token) throw new Error("Please sign in again.");
+        const response = await fetch(`${sessionUrl}/apply-future`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok) {
+          const error = await response.json().catch(() => null);
+          throw new Error(typeof error?.detail === "string" ? error.detail : "Unable to apply changes to future weeks.");
+        }
+        const result: { applied_weeks: number[]; skipped_weeks: number[] } = await response.json();
+        Alert.alert("Future Workouts Updated",
+          `Added exercises to ${result.applied_weeks.length} remaining workout(s) in this phase.` +
+          (result.skipped_weeks.length ? ` Skipped completed weeks ${result.skipped_weeks.join(", ")}.` : ""));
+      }
+      setStructurePending(false);
+      setScopeDialogVisible(false);
+    } catch (error) {
+      Alert.alert("Update Failed", error instanceof Error ? error.message : "Unable to update workouts.");
+    } finally {
+      setScopeSaving(false);
+    }
+  }
+
+  // Filter exercises by muscle group and search text.
+  const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
+    const matchesMuscleGroup =
+      selectedMuscleGroup === "All" ||
+      exercise.muscleGroup === selectedMuscleGroup;
+
+    const matchesSearch = exercise.name
+      .toLowerCase()
+      .includes(searchText.toLowerCase());
+
+    return matchesMuscleGroup && matchesSearch;
+  });
 
   if (loading) {
     return (
@@ -976,7 +1009,6 @@ const filteredExercises = EXERCISE_LIBRARY.filter((exercise) => {
         {saving ? "Saving workout..." : autoSaveError ? "Auto-save failed. Edit a field to retry." : dirty ? "Unsaved changes · auto-save pending" : "All changes saved"}
       </Text>
     </ScrollView>
-
 
         <Modal visible={scopeDialogVisible} transparent animationType="fade" onRequestClose={() => {}}>
           <View style={[styles.modalContainer, { justifyContent: "center", backgroundColor: "rgba(0,0,0,0.94)" }]}>
@@ -1167,8 +1199,19 @@ const styles = StyleSheet.create({
     backgroundColor: "#253d38", borderRadius: 10, padding: 14,
     alignItems: "center", marginTop: 10,
   },
-  recommendButtonText: { color: "#9be3c5", fontSize: 15, fontWeight: "600" },
-  selectedRecommendation: { backgroundColor: "#253d38", paddingHorizontal: 10, borderRadius: 8 },
+
+  recommendButtonText: {
+    color: "#9be3c5",
+    fontSize: 15,
+    fontWeight: "600",
+  },
+
+  selectedRecommendation: {
+    backgroundColor: "#253d38",
+    paddingHorizontal: 10,
+    borderRadius: 8,
+  },
+
   container: {
     flex: 1,
     backgroundColor: "#111111",
@@ -1207,10 +1250,33 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
 
-  phaseCard: { backgroundColor: "#1c2b42", borderRadius: 12, padding: 15, marginBottom: 12 },
-  phaseLabel: { color: "#80aaff", fontSize: 11, fontWeight: "bold" },
-  phaseName: { color: "#ffffff", fontSize: 17, fontWeight: "bold", marginTop: 5 },
-  phaseDescription: { color: "#bbbbbb", fontSize: 13, lineHeight: 19, marginTop: 5 },
+  phaseCard: {
+    backgroundColor: "#1c2b42",
+    borderRadius: 12,
+    padding: 15,
+    marginBottom: 12,
+  },
+
+  phaseLabel: {
+    color: "#80aaff",
+    fontSize: 11,
+    fontWeight: "bold",
+  },
+
+  phaseName: {
+    color: "#ffffff",
+    fontSize: 17,
+    fontWeight: "bold",
+    marginTop: 5,
+  },
+
+  phaseDescription: {
+    color: "#bbbbbb",
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 5,
+  },
+
   description: {
     color: "#aaaaaa",
     fontSize: 14,
@@ -1229,8 +1295,19 @@ const styles = StyleSheet.create({
     backgroundColor: "#1c2b42",
   },
 
-  categoryMenuButton: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
-  categoryMenuText: { color: "#80aaff", fontSize: 30, fontWeight: "bold" },
+  categoryMenuButton: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+
+  categoryMenuText: {
+    color: "#80aaff",
+    fontSize: 30,
+    fontWeight: "bold",
+  },
+
   categoryHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -1286,7 +1363,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     marginTop: 15,
   },
-
 
     exerciseRow: {
     paddingVertical: 14,

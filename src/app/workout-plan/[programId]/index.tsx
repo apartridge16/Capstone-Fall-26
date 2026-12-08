@@ -31,10 +31,13 @@ type ProgramSummary = {
 
 export default function WeeklyWorkoutPlan() {
   const { programId, selectedWeek: requestedWeek } = useLocalSearchParams<{ programId: string; selectedWeek?: string }>();
+
+  // Store the program and selected weekly schedule.
   const [program, setProgram] = useState<ProgramSummary | null>(null);
   const [days, setDays] = useState<WorkoutDay[]>([]);
   const [selectedWeek, setSelectedWeek] = useState(1);
   // Return to the selected workout week, or default to the current calendar week.
+  // Track loading and workout completion statuses.
   const [loading, setLoading] = useState(true);
   const [workoutStatuses, setWorkoutStatuses] = useState<Record<number, "completed" | "in_progress" | "not_started">>({});
   const [statusesLoading, setStatusesLoading] = useState(false);
@@ -56,11 +59,13 @@ export default function WeeklyWorkoutPlan() {
         try {
           setLoading(true);
           const token = await SecureStore.getItemAsync("access_token");
+
           if (!token) {
             router.replace("/sign-in");
             return;
           }
 
+          // Fetch the program and saved split using the access token.
           const headers = { Authorization: `Bearer ${token}` };
           const [programResponse, splitResponse] = await Promise.all([
             fetch(`${API_URL}/programs/${programId}`, { headers }),
@@ -73,6 +78,8 @@ export default function WeeklyWorkoutPlan() {
 
           const loadedProgram: ProgramSummary = await programResponse.json();
           const savedDays: WorkoutDay[] = await splitResponse.json();
+
+          // Use the default schedule if a complete split has not been saved.
           const workoutDays =
             savedDays.length === 7
               ? savedDays
@@ -109,7 +116,6 @@ export default function WeeklyWorkoutPlan() {
     }, [programId, requestedWeek])
   );
 
-
   // Refresh the selected week's statuses whenever it changes or the screen regains focus.
   useFocusEffect(
     useCallback(() => {
@@ -121,7 +127,10 @@ export default function WeeklyWorkoutPlan() {
       async function loadStatuses() {
         try {
           const token = await SecureStore.getItemAsync("access_token");
+
           if (!token) return;
+
+          // Check the saved workout status for each day of the week.
           const results = await Promise.all(
             Array.from({ length: 7 }, async (_, dayIndex) => {
               const response = await fetch(
@@ -146,7 +155,6 @@ export default function WeeklyWorkoutPlan() {
     }, [programId, selectedWeek, program?.selected_weeks])
   );
 
-
     // Open the selected day's workout for the chosen week.
     function handleSelectDay(day: WorkoutDay) {
     router.push({
@@ -158,7 +166,6 @@ export default function WeeklyWorkoutPlan() {
         },
     });
     }
-
 
   if (loading) {
     return (
@@ -179,6 +186,7 @@ export default function WeeklyWorkoutPlan() {
     );
   }
 
+  // Determine the training phase for the selected week.
   const phase = getTrainingPhase(program.template_id, selectedWeek);
 
   const workoutCount = days.filter(
@@ -252,6 +260,7 @@ export default function WeeklyWorkoutPlan() {
         const isRestDay =
           day.primary_session === null && day.muscle_groups.length === 0;
 
+        // Highlight today’s workout if it has not been completed.
         const isCurrentWorkout = !isRestDay &&
           toDateOnly(scheduledWorkoutDate(program.start_date, selectedWeek, day.day_of_week)) === todayDate &&
           workoutStatuses[day.day_of_week] !== "completed";
@@ -301,12 +310,17 @@ export default function WeeklyWorkoutPlan() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#111111" },
+  container: {
+    flex: 1,
+    backgroundColor: "#111111",
+  },
+
   contentContainer: {
     paddingHorizontal: 24,
     paddingTop: 65,
     paddingBottom: 50,
   },
+
   loadingContainer: {
     flex: 1,
     backgroundColor: "#111111",
@@ -314,19 +328,59 @@ const styles = StyleSheet.create({
     alignItems: "center",
     padding: 24,
   },
-  backText: { color: "#3478f6", fontSize: 18, marginBottom: 25 },
-  title: { color: "#ffffff", fontSize: 30, fontWeight: "bold" },
-  subtitle: { color: "#aaaaaa", fontSize: 16, marginTop: 8 },
+
+  backText: {
+    color: "#3478f6",
+    fontSize: 18,
+    marginBottom: 25,
+  },
+
+  title: {
+    color: "#ffffff",
+    fontSize: 30,
+    fontWeight: "bold",
+  },
+
+  subtitle: {
+    color: "#aaaaaa",
+    fontSize: 16,
+    marginTop: 8,
+  },
+
   description: {
     color: "#888888",
     fontSize: 14,
     marginTop: 8,
     marginBottom: 25,
   },
-  phaseCard: { backgroundColor: "#1c2b42", borderRadius: 12, padding: 18, marginTop: 8 },
-  phaseLabel: { color: "#80aaff", fontSize: 11, fontWeight: "bold" },
-  phaseName: { color: "#ffffff", fontSize: 19, fontWeight: "bold", marginTop: 6 },
-  phaseDescription: { color: "#bbbbbb", fontSize: 13, lineHeight: 19, marginTop: 5 },
+
+  phaseCard: {
+    backgroundColor: "#1c2b42",
+    borderRadius: 12,
+    padding: 18,
+    marginTop: 8,
+  },
+
+  phaseLabel: {
+    color: "#80aaff",
+    fontSize: 11,
+    fontWeight: "bold",
+  },
+
+  phaseName: {
+    color: "#ffffff",
+    fontSize: 19,
+    fontWeight: "bold",
+    marginTop: 6,
+  },
+
+  phaseDescription: {
+    color: "#bbbbbb",
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 5,
+  },
+
   weekCard: {
     backgroundColor: "#222222",
     borderRadius: 12,
@@ -336,12 +390,37 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: 12,
   },
-  weekArrow: { paddingHorizontal: 14, paddingVertical: 5 },
-  arrowText: { color: "#3478f6", fontSize: 32 },
-  disabled: { color: "#555555" },
-  weekInfo: { alignItems: "center" },
-  weekTitle: { color: "#ffffff", fontSize: 20, fontWeight: "bold" },
-  weekSubtitle: { color: "#aaaaaa", fontSize: 13, marginTop: 4 },
+
+  weekArrow: {
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+  },
+
+  arrowText: {
+    color: "#3478f6",
+    fontSize: 32,
+  },
+
+  disabled: {
+    color: "#555555",
+  },
+
+  weekInfo: {
+    alignItems: "center",
+  },
+
+  weekTitle: {
+    color: "#ffffff",
+    fontSize: 20,
+    fontWeight: "bold",
+  },
+
+  weekSubtitle: {
+    color: "#aaaaaa",
+    fontSize: 13,
+    marginTop: 4,
+  },
+
   summaryCard: {
     backgroundColor: "#222222",
     padding: 18,
@@ -350,8 +429,19 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  summaryLabel: { color: "#ffffff", fontSize: 15, fontWeight: "600" },
-  summaryValue: { color: "#3478f6", fontSize: 18, fontWeight: "bold" },
+
+  summaryLabel: {
+    color: "#ffffff",
+    fontSize: 15,
+    fontWeight: "600",
+  },
+
+  summaryValue: {
+    color: "#3478f6",
+    fontSize: 18,
+    fontWeight: "bold",
+  },
+
   sectionTitle: {
     color: "#ffffff",
     fontSize: 20,
@@ -359,6 +449,7 @@ const styles = StyleSheet.create({
     marginTop: 30,
     marginBottom: 15,
   },
+
   dayCard: {
     backgroundColor: "#222222",
     padding: 18,
@@ -368,15 +459,55 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
-  dayInfo: { flex: 1 },
-  dayName: { color: "#aaaaaa", fontSize: 13, marginBottom: 5 },
-  workoutName: { color: "#ffffff", fontSize: 17, fontWeight: "600" },
-  primaryLabel: { color: "#3478f6", fontSize: 13, marginTop: 5 },
-  statusContainer: { flexDirection: "row", alignItems: "center", gap: 10 },
-  statusText: { color: "#aaaaaa", fontSize: 12 },
-  completedStatus: { color: "#65c58d", fontWeight: "600" },
-  currentStatus: { color: "#e8b55b", fontWeight: "600" },
-  chevron: { color: "#888888", fontSize: 28 },
+
+  dayInfo: {
+    flex: 1,
+  },
+
+  dayName: {
+    color: "#aaaaaa",
+    fontSize: 13,
+    marginBottom: 5,
+  },
+
+  workoutName: {
+    color: "#ffffff",
+    fontSize: 17,
+    fontWeight: "600",
+  },
+
+  primaryLabel: {
+    color: "#3478f6",
+    fontSize: 13,
+    marginTop: 5,
+  },
+
+  statusContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+
+  statusText: {
+    color: "#aaaaaa",
+    fontSize: 12,
+  },
+
+  completedStatus: {
+    color: "#65c58d",
+    fontWeight: "600",
+  },
+
+  currentStatus: {
+    color: "#e8b55b",
+    fontWeight: "600",
+  },
+
+  chevron: {
+    color: "#888888",
+    fontSize: 28,
+  },
+
   footerText: {
     color: "#888888",
     fontSize: 13,
@@ -384,5 +515,10 @@ const styles = StyleSheet.create({
     marginTop: 24,
     lineHeight: 19,
   },
-  emptyText: { color: "#ffffff", fontSize: 16, marginBottom: 20 },
+
+  emptyText: {
+    color: "#ffffff",
+    fontSize: 16,
+    marginBottom: 20,
+  },
 });

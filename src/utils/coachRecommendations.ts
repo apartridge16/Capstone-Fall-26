@@ -2,6 +2,7 @@
 
 import { Exercise, EXERCISE_LIBRARY } from "./exerciseLibrary";
 
+// Recommendation categories and training phases.
 export type CoachCategory = "Secondary Lifts" | "Accessory Work";
 export type TrainingPhase = "foundation" | "strength" | "intensification" | "taper";
 
@@ -63,6 +64,7 @@ const EXERCISE_ROLES: Record<string, ExerciseRole> = {
     "standing-calf-raise": "accessory",
     "seated-calf-raise": "accessory",
 
+    // Additional chest lifts
     "decline-dumbbell-press": "secondary",
     "decline-barbell-bench-press": "secondary",
     "smith-machine-bench-press": "secondary",
@@ -87,6 +89,8 @@ const EXERCISE_ROLES: Record<string, ExerciseRole> = {
     "pin-press": "secondary",
     "reverse-grip-bench-press": "secondary",
     "guillotine-press": "secondary",
+
+    // Additional back lifts
     "neutral-grip-pull-up": "secondary",
     "chin-up": "secondary",
     "weighted-pull-up": "secondary",
@@ -118,6 +122,8 @@ const EXERCISE_ROLES: Record<string, ExerciseRole> = {
     "scapular-pull-up": "secondary",
     "rack-pull": "secondary",
     "snatch-grip-deadlift": "secondary",
+
+    // Additional shoulder lifts
     "seated-barbell-overhead-press": "secondary",
     "seated-dumbbell-shoulder-press": "secondary",
     "arnold-press": "secondary",
@@ -134,6 +140,8 @@ const EXERCISE_ROLES: Record<string, ExerciseRole> = {
     "cable-upright-row": "secondary",
     "barbell-upright-row": "secondary",
     "cuban-press": "secondary",
+
+    // Additional triceps lifts
     "jm-press": "secondary",
     "bench-dip": "secondary",
     "weighted-dip": "secondary",
@@ -141,6 +149,8 @@ const EXERCISE_ROLES: Record<string, ExerciseRole> = {
     "tate-press": "secondary",
     "dip-machine": "secondary",
     "french-press": "secondary",
+
+    // Additional leg lifts
     "high-bar-back-squat": "secondary",
     "low-bar-back-squat": "secondary",
     "pause-squat": "secondary",
@@ -198,8 +208,12 @@ const EXERCISE_ROLES: Record<string, ExerciseRole> = {
     "deficit-reverse-lunge": "secondary",
     "sumo-squat": "secondary",
     "dumbbell-sumo-squat": "secondary",
+
+    // Core exercises
     "pallof-press": "secondary",
     "landmine-rotation": "secondary",
+
+    // Additional compound lifts
     "trap-bar-deadlift": "secondary",
     "deficit-deadlift": "secondary",
     "paused-deadlift": "secondary",
@@ -235,6 +249,7 @@ const PHASE_TARGETS: Record<TrainingPhase, Record<ExerciseRole, { sets: number; 
     taper: { secondary: { sets: 2, reps: 10 }, accessory: { sets: 1, reps: 10 } },
 };
 
+// Determine the training phase from the program week.
 export function getTrainingPhase(week: number): TrainingPhase {
     if (week <= 4) return "foundation";
     if (week <= 8) return "strength";
@@ -242,6 +257,7 @@ export function getTrainingPhase(week: number): TrainingPhase {
     return "taper";
 }
 
+// Inputs used to filter and regenerate exercise suggestions.
 type RecommendationOptions = {
     muscleGroups: string[];
     category: CoachCategory;
@@ -265,6 +281,7 @@ export function getCoachRecommendations(options: RecommendationOptions): CoachRe
         offset = 0,
     } = options;
 
+    // Get the set and rep targets for the selected category and phase.
     const role: ExerciseRole = category === "Secondary Lifts" ? "secondary" : "accessory";
     const target = PHASE_TARGETS[getTrainingPhase(week)][role];
     const excluded = new Set([...existingExerciseIds, ...excludedExerciseIds]);
@@ -273,6 +290,7 @@ export function getCoachRecommendations(options: RecommendationOptions): CoachRe
         ["Quads", "Hamstrings", "Glutes", "Calves"].includes(group) ? "Legs" : group
     ));
 
+    // Preserve quad or hamstring emphasis for older workout splits.
     const legFocus = muscleGroups.includes("Legs") ? null
         : muscleGroups.includes("Quads") && !muscleGroups.includes("Hamstrings") ? "quad-dominant"
             : muscleGroups.includes("Hamstrings") && !muscleGroups.includes("Quads") ? "hamstring-dominant"

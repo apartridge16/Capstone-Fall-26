@@ -9,6 +9,7 @@ export const MUSCLE_GROUPS = [
     "Abs",
 ] as const;
 
+// Types used to store the weekly workout schedule.
 export type MuscleGroup = (typeof MUSCLE_GROUPS)[number];
 
 export type PrimarySession = "A" | "B" | "C" | null;
@@ -114,7 +115,6 @@ export function normalizeWorkoutDay(
     };
 }
 
-
 // Automatically assign A, B, and C based on the order of primary workout days.
 export function assignPrimarySessions(
     days: WorkoutDay[],
@@ -152,11 +152,11 @@ export function assignPrimarySessions(
     });
 }
 
-
 // Create the initial seven-day schedule for a new progression program.
 export function createDefaultSplit(lift: string): WorkoutDay[] {
     const primaryGroup = getPrimaryMuscleGroup(lift);
 
+    // Schedule primary sessions on Monday, Wednesday, and Friday.
     const days: WorkoutDay[] = [
         {
             day_of_week: 0,
@@ -236,7 +236,6 @@ export function hasValidPrimarySessions(days: WorkoutDay[]): boolean {
             day.primary_session === (["A", "B", "C"] as const)[index]
     );
 }
-
 
 // Check for consecutive primary lift sessions, including Sunday and Monday.
 export function hasAdjacentPrimaryDays(days: WorkoutDay[]): boolean {

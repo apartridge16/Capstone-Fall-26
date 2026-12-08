@@ -1,4 +1,3 @@
-
 import { router, useLocalSearchParams } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { useEffect, useState } from "react";
@@ -37,9 +36,11 @@ export default function EditWorkoutDay() {
 
   const [lift, setLift] = useState("");
   const [days, setDays] = useState<WorkoutDay[]>([]);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  // Find the selected workout and its available muscle groups.
   const selectedDay = days.find(
     (workoutDay) => workoutDay.day_of_week === dayNumber
   );
@@ -70,6 +71,7 @@ export default function EditWorkoutDay() {
           Authorization: `Bearer ${token}`,
         };
 
+        // Get the primary lift for this program.
         const programResponse = await fetch(
           `${API_URL}/programs/${programId}`,
           { headers }
@@ -81,6 +83,7 @@ export default function EditWorkoutDay() {
 
         const program = await programResponse.json();
 
+        // Load the saved weekly schedule.
         const splitResponse = await fetch(
           `${API_URL}/programs/${programId}/workout-split`,
           { headers }
@@ -95,6 +98,7 @@ export default function EditWorkoutDay() {
         if (active) {
           setLift(program.lift);
 
+          // Generate a default split if a complete schedule has not been saved.
           const workoutDays =
             savedDays.length === 7
               ? savedDays
@@ -240,6 +244,7 @@ export default function EditWorkoutDay() {
     }
   }
 
+  // Display the loading indicator or an error if the day is unavailable.
   if (loading || !selectedDay || !primaryGroup) {
     return (
       <View style={styles.loadingContainer}>
@@ -252,6 +257,7 @@ export default function EditWorkoutDay() {
     );
   }
 
+  // Determine which workout options and warnings to display.
   const isPrimaryDay = selectedDay.primary_session !== null;
   const isRestDay = selectedDay.muscle_groups.length === 0;
   const recoveryWarning = hasAdjacentPrimaryDays(days);
@@ -280,6 +286,7 @@ export default function EditWorkoutDay() {
         </Text>
       </View>
 
+      {/* Automatically include the primary muscle group. */}
       {isPrimaryDay && (
         <View style={styles.autoGroupCard}>
           <Text style={styles.autoGroupTitle}>
@@ -292,6 +299,7 @@ export default function EditWorkoutDay() {
         </View>
       )}
 
+      {/* Display the optional muscle groups. */}
       <Text style={styles.sectionTitle}>Muscle Groups</Text>
 
       <Text style={styles.description}>
@@ -319,6 +327,7 @@ export default function EditWorkoutDay() {
         })}
       </View>
 
+      {/* Allow non-primary workouts to be changed to rest days. */}
       <Text style={styles.sectionTitle}>Rest Day</Text>
 
       <TouchableOpacity
@@ -336,6 +345,7 @@ export default function EditWorkoutDay() {
         </Text>
       )}
 
+      {/* Warn the user about consecutive primary sessions. */}
       {recoveryWarning && (
         <View style={styles.warningCard}>
           <Text style={styles.warningText}>
@@ -367,48 +377,57 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#111111",
   },
+
   contentContainer: {
     paddingHorizontal: 24,
     paddingTop: 65,
     paddingBottom: 50,
   },
+
   loadingContainer: {
     flex: 1,
     backgroundColor: "#111111",
     justifyContent: "center",
     alignItems: "center",
   },
+
   backText: {
     color: "#3478f6",
     fontSize: 18,
     marginBottom: 25,
   },
+
   title: {
     color: "#ffffff",
     fontSize: 30,
     fontWeight: "bold",
   },
+
   subtitle: {
     color: "#888888",
     fontSize: 15,
     marginTop: 8,
     marginBottom: 25,
   },
+
   summaryCard: {
     backgroundColor: "#222222",
     padding: 18,
     borderRadius: 12,
   },
+
   summaryLabel: {
     color: "#aaaaaa",
     fontSize: 13,
     marginBottom: 8,
   },
+
   summaryName: {
     color: "#ffffff",
     fontSize: 20,
     fontWeight: "600",
   },
+
   sectionTitle: {
     color: "#ffffff",
     fontSize: 20,
@@ -416,75 +435,89 @@ const styles = StyleSheet.create({
     marginTop: 30,
     marginBottom: 10,
   },
+
   description: {
     color: "#888888",
     fontSize: 14,
     lineHeight: 21,
     marginBottom: 15,
   },
+
   selectedButton: {
     backgroundColor: "#3478f6",
   },
+
   buttonText: {
     color: "#ffffff",
     fontSize: 15,
     fontWeight: "600",
   },
+
   autoGroupCard: {
     backgroundColor: "#1c2b42",
     padding: 16,
     borderRadius: 10,
     marginTop: 20,
   },
+
   autoGroupTitle: {
     color: "#80aaff",
     fontSize: 15,
     fontWeight: "600",
   },
+
   autoGroupDescription: {
     color: "#aaaaaa",
     fontSize: 13,
     lineHeight: 20,
     marginTop: 6,
   },
+
   muscleContainer: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 10,
   },
+
   muscleButton: {
     backgroundColor: "#333333",
     paddingVertical: 14,
     paddingHorizontal: 18,
     borderRadius: 10,
   },
+
   restButton: {
     backgroundColor: "#333333",
     padding: 16,
     borderRadius: 10,
     alignItems: "center",
   },
+
   restButtonText: {
     color: "#ffffff",
     fontSize: 15,
     fontWeight: "600",
   },
+
   restLabel: {
     color: "#aaaaaa",
     fontSize: 13,
     marginTop: 10,
   },
+
   warningCard: {
     backgroundColor: "#332a1c",
     padding: 15,
     borderRadius: 10,
     marginTop: 25,
   },
+
   warningText: {
     color: "#ffcc80",
     fontSize: 14,
     lineHeight: 20,
   },
+
   saveButton: {
     backgroundColor: "#3478f6",
     padding: 17,
@@ -492,9 +525,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginTop: 35,
   },
+
   saveButtonDisabled: {
     opacity: 0.5,
   },
+
   saveButtonText: {
     color: "#ffffff",
     fontSize: 17,

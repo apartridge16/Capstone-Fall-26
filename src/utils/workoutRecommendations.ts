@@ -1,7 +1,7 @@
-// Initial, unvalidated Strength AI prescriptions. Future progression will
-// adjust loads using logged performance rather than starting PR alone.
+// Baseline Strength AI prescriptions and rule-based progression from logged performance.
 import { STRENGTH_12_WEEK_TEMPLATE_ID } from './trainingPhases';
 
+// Types used for primary lift prescriptions and previous workout results.
 export type PrimarySession = 'A' | 'B' | 'C';
 export type RecommendedSet = { type: 'warmup' | 'working'; weight: number; reps: number };
 export type ProgressionSource = {
@@ -11,8 +11,10 @@ export type ProgressionSource = {
 };
 export type WorkoutRecommendation = { sets: RecommendedSet[]; targetRir: string; note: string };
 
+// Round recommended weights to the nearest five pounds.
 const roundToFive = (weight: number) => Math.max(0, Math.round(weight / 5) * 5);
 
+// Generate the baseline prescription and adjust it using valid previous sessions.
 export function getWorkoutRecommendation(
     templateId: string | null | undefined,
     week: number,
@@ -21,6 +23,7 @@ export function getWorkoutRecommendation(
     lift: string,
     source?: ProgressionSource | null
 ): WorkoutRecommendation | null {
+    // Only generate prescriptions for valid sessions in the 12-week template.
     if (templateId !== STRENGTH_12_WEEK_TEMPLATE_ID ||
         !Number.isInteger(week) || week < 1 || week > 12 ||
         !['A', 'B', 'C'].includes(session ?? '') ||
@@ -33,6 +36,7 @@ export function getWorkoutRecommendation(
         intensification_A: [3, 0.85, 2], intensification_B: [4, 0.775, 2], intensification_C: [3, 0.825, 2],
         taper_A: [3, 0.60, 4], taper_B: [2, 0.50, 4],
     };
+    // Select the prescription for the current phase and session.
     const phase = week <= 4 ? 'foundation' : week <= 8 ? 'strength' : week <= 11 ? 'intensification' : 'taper';
     if (week === 12 && session === 'C') return null; // Assessment is not an automatic max attempt.
     const [reps, fraction, rir] = prescriptions[`${phase}_${session}`] ?? [];
@@ -53,6 +57,7 @@ export function getWorkoutRecommendation(
         const previous = getWorkoutRecommendation(templateId, source.week, session, startingPr, lift);
         const previousWorking = previous?.sets.find(s => s.type === 'working');
         if (previousWorking && source.week !== 12) {
+            // Compare previous working sets against the previous prescription.
             const sameLoad = source.sets.every(s => Math.abs(s.weight - source.sets[0].weight) < 0.01);
             const averageRir = source.sets.reduce((sum, s) => sum + s.rir, 0) / 3;
             const target = Number(previous.targetRir);
@@ -60,6 +65,7 @@ export function getWorkoutRecommendation(
             const smallStep = lift.toLowerCase().includes('bench') ? 5 : 10;
             let delta = 0;
             let reason = 'maintained';
+            // Increase or decrease the load based on completed reps and RIR.
             if (sameLoad && hitReps && averageRir >= target) {
                 delta = smallStep;
                 reason = 'increased after meeting reps and RIR';
@@ -77,11 +83,13 @@ export function getWorkoutRecommendation(
             }
         }
     }
+    // Generate three warm-up sets using percentages of the working weight.
     const warmups: RecommendedSet[] = [
         { type: 'warmup', weight: roundToFive(workingWeight * 0.4), reps: 8 },
         { type: 'warmup', weight: roundToFive(workingWeight * 0.6), reps: 5 },
         { type: 'warmup', weight: roundToFive(workingWeight * 0.8), reps: 3 },
     ];
+    // Return the warm-ups, three working sets, and the target RIR.
     return {
         sets: [...warmups, ...Array.from({ length: 3 }, () => ({ type: 'working' as const, weight: workingWeight, reps }))],
         targetRir: week === 12 ? '4+' : String(rir),

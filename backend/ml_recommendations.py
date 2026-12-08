@@ -18,8 +18,10 @@ MODEL_PATH = Path(__file__).resolve().parent.parent / \
     "ml" / "strength_rf.joblib"
 
 
+# Model inputs and loading
+# ------------------------
 class RecommendationRequest(BaseModel):
-    # These values are supplied explicitly for the first integration test.
+    # Inputs used to evaluate candidate weights with the trained model.
     target_lift: str = Field(min_length=1)
     estimated_1rm: float = Field(gt=0, le=2000)
     prescribed_reps: int = Field(ge=1, le=20)
@@ -35,6 +37,7 @@ class RecommendationRequest(BaseModel):
 def load_model():
     # Only load a model artifact created locally by our training script.
     artifact = joblib.load(MODEL_PATH)
+    # Verify that the saved model uses the expected feature order.
     expected = ["relative_load", "prescribed_reps", "target_rir", "sleep_hours",
                 "fatigue_1_5", "soreness_1_5", "previous_completion_rate"]
     if artifact.get("features") != expected:
@@ -42,9 +45,12 @@ def load_model():
     return artifact["model"]
 
 
+# Weight prediction
+# -----------------
 @router.post("/recommend")
 def recommend_weight(request: RecommendationRequest, user=Depends(get_current_user)):
     # This endpoint is read-only: it never changes workouts or stored sets.
+    # Generate candidate weights from 55% to 100% of the reference 1RM.
     low = max(5, int(np.ceil(request.estimated_1rm * 0.55 / 5) * 5))
     high = int(np.floor(request.estimated_1rm / 5) * 5)
     weights = np.arange(low, high + 1, 5)
@@ -53,14 +59,17 @@ def recommend_weight(request: RecommendationRequest, user=Depends(get_current_us
             status_code=422, detail="No candidate weights for this 1RM")
     try:
         model = load_model()
+        # Build one feature row for each candidate weight.
         features = np.array([
             [weight / request.estimated_1rm, request.prescribed_reps,
              request.target_rir, request.sleep_hours, request.fatigue_1_5,
              request.soreness_1_5, request.previous_completion_rate]
             for weight in weights
         ])
+        # Predict the probability of success for each candidate.
         probabilities = model.predict_proba(features)[:, 1]
         accepted = np.where(probabilities >= request.threshold)[0]
+        # Choose the heaviest qualifying weight, or the highest probability if none qualify.
         selected = int(
             accepted[-1]) if len(accepted) else int(np.argmax(probabilities))
         return {
@@ -79,6 +88,8 @@ def recommend_weight(request: RecommendationRequest, user=Depends(get_current_us
             status_code=503, detail="ML model unavailable; use existing workout recommendation") from exc
 
 
+# Workout readiness and phase prescriptions
+# -----------------------------------------
 class WorkoutReadiness(BaseModel):
     # Only the pre-workout check-in is entered by the user.
     sleep_hours: float = Field(ge=0, le=24)
@@ -98,6 +109,7 @@ _PHASES = {
 
 
 def _phase_for_week(week):
+    # Return the phase name and target RIR for the current week.
     if week <= 4:
         return "foundation", 3
     if week <= 8:
@@ -107,6 +119,8 @@ def _phase_for_week(week):
     return "taper", 4
 
 
+# Workout-specific recommendations
+# --------------------------------
 @router.post("/programs/{program_id}/weeks/{week}/days/{day}/recommend")
 def recommend_for_workout(
     program_id: int, week: int, day: int, readiness: WorkoutReadiness,
@@ -239,6 +253,8 @@ def recommend_for_workout(
         }
 
 
+# Apply a saved recommendation
+# ----------------------------
 class ApplyMLWeight(BaseModel):
     weight_lb: int = Field(ge=5, le=2000)
 
@@ -289,6 +305,7 @@ def apply_ml_weight(program_id: int, week: int, day: int, payload: ApplyMLWeight
         if checkin is None or checkin.weight_lb != payload.weight_lb:
             raise HTTPException(409, "Request a current recommendation first")
         checkin.applied_to_workout = True
+        # Update only working sets that have not been completed.
         updated_sets = 0
         for s in working:
             if s.completed:
@@ -304,6 +321,8 @@ def apply_ml_weight(program_id: int, week: int, day: int, payload: ApplyMLWeight
                 "prescribed_reps": rx[1], "prescribed_sets": rx[0]}
 
 
+# Retrieve a saved check-in
+# -------------------------
 @router.get("/programs/{program_id}/weeks/{week}/days/{day}/check-in")
 def get_check_in(program_id: int, week: int, day: int,
                  user=Depends(get_current_user)):

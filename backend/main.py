@@ -1,4 +1,4 @@
-# API Endpoints
+# API endpoints for the Strength AI backend.
 from datetime import datetime, timezone
 
 from auth import create_access_token, hash_password, verify_password
@@ -26,6 +26,8 @@ app.include_router(progress_router)
 Base.metadata.create_all(bind=engine)
 
 
+# Backend health checks
+# ---------------------
 # Basic endpoint to check that the backend is running.
 @app.get("/")
 def root():
@@ -43,6 +45,8 @@ def database_test():
     }
 
 
+# Authentication and account management
+# -------------------------------------
 # Create a new Strength AI account.
 @app.post("/auth/register", response_model=UserResponse, status_code=201)
 def register_user(user_data: UserCreate):
@@ -205,6 +209,8 @@ def delete_account(
         }
 
 
+# Strength progression programs
+# -----------------------------
 # Create a new strength progression program.
 @app.post("/programs", response_model=ProgramResponse, status_code=201)
 def create_program(
@@ -506,6 +512,8 @@ def delete_program(
         }
 
 
+# Weekly workout schedules
+# ------------------------
 # Get the weekly workout split for a strength progression program.
 @app.get(
     "/programs/{program_id}/workout-split",
@@ -690,6 +698,8 @@ def delete_workout_split(
         }
 
 
+# Previous workout performance
+# ----------------------------
 # Read the latest completed matching primary session from an earlier week.
 # This endpoint never changes workout history.
 @app.get("/programs/{program_id}/weeks/{week}/progression-source/{session_letter}")
@@ -742,6 +752,8 @@ def get_progression_source(
         }}
 
 
+# Primary lift prescriptions and RIR progression
+# ----------------------------------------------
 # All 12-week primary-lift prescriptions are owned by the backend.
 _PRIMARY_PRESCRIPTIONS = {
     # (working sets, reps, starting fraction of the selected target lift's PR)
@@ -753,15 +765,18 @@ _PRIMARY_PRESCRIPTIONS = {
 
 
 def _prescription(week, letter):
+    # Find the training phase and return its session prescription.
     phase = "foundation" if week <= 4 else "strength" if week <= 8 else "intensification" if week <= 11 else "taper"
     return _PRIMARY_PRESCRIPTIONS[phase].get(letter)
 
 
 def _phase_target_rir(week):
+    # Return the target RIR for the current training phase.
     return 3 if week <= 4 else 2 if week <= 8 else 1 if week <= 11 else 4
 
 
 def _round_five(value):
+    # Round the weight to the nearest five pounds, with a five-pound minimum.
     return max(5, int(value / 5 + .5) * 5)
 
 
@@ -779,31 +794,37 @@ def _next_weight(weight, actual_rir, target_rir):
 
 
 def _primary_sets(start_weight, reps, working_count):
+    # Build three warm-up sets followed by the prescribed working sets.
     warmups = [(_round_five(start_weight * factor), count)
                for factor, count in ((.35, 10), (.50, 10), (.70, 10))]
     return [("warmup", w, r) for w, r in warmups] + [("working", start_weight, reps)] * working_count
 
 
 def _create_primary_workout(database, program, week, day, scheduled):
+    # Find the prescription for the scheduled primary session.
     prescription = _prescription(week, scheduled.primary_session)
     if prescription is None:
         return None  # Week 12 C is an optional assessment.
     adjustment = .95 if "deadlift" in program.lift.lower() else 1
     start_weight = _round_five(
         program.starting_pr * prescription[2] * adjustment)
+    # Create the workout before adding its categories and exercises.
     session = WorkoutSession(program_id=program.id, week_number=week, day_of_week=day,
                              workout_name=scheduled.workout_name, primary_session=scheduled.primary_session,
                              status="in_progress")
     database.add(session)
     database.flush()
+    # Add the default workout categories.
     for index, name in enumerate(("Primary Lift", "Secondary Lifts", "Accessory Work", "Additional Muscle Groups")):
         database.add(WorkoutCategory(session_id=session.id,
                      name=name, category_order=index))
+    # Create the primary exercise for the program lift.
     primary = WorkoutExercise(session_id=session.id, exercise_id=program.lift.lower().replace(" ", "-"),
                               exercise_name=program.lift, muscle_group="Primary", category_name="Primary Lift",
                               exercise_order=0, is_primary=True)
     database.add(primary)
     database.flush()
+    # Save the prescribed warm-up and working sets.
     for index, (kind, weight, reps) in enumerate(_primary_sets(start_weight, prescription[1], prescription[0])):
         database.add(WorkoutSet(workout_exercise_id=primary.id, set_order=index,
                                 set_type=kind, weight=weight, reps=reps, rir=None, completed=False))
@@ -836,6 +857,7 @@ def _validated_primary_sets(submitted, existing, week, letter):
     ordered = warmups + working
     for index, item in enumerate(ordered):
         item.set_order = index
+    # Start with the first saved working weight.
     weight = previous_working[0].weight
     if weight is None or weight <= 0:
         raise HTTPException(400, "Missing saved primary-lift starting weight")
@@ -912,6 +934,8 @@ def _sync_unstarted_primary_prescription(database, program, session, week):
     return True
 
 
+# Secondary and accessory lift progression
+# ----------------------------------------
 # Find the latest completed working set for an exercise in earlier workouts.
 def _previous_exercise_target(database, program_id, week, day, exercise_id):
     history = database.execute(
@@ -944,6 +968,8 @@ def _previous_exercise_target(database, program_id, week, day, exercise_id):
     return _round_five(weight * (1 + percentage / 100))
 
 
+# Individual workout management
+# -----------------------------
 # Load a previously saved workout for a specific week and day.
 @app.get(
     "/programs/{program_id}/weeks/{week}/days/{day}/workout",
@@ -998,6 +1024,7 @@ def get_individual_workout(
             )
         )
 
+        # Initialize a missing primary workout using the backend prescription.
         if session is None and program.template_id == "strength_12_week_v1":
             scheduled = database.scalar(select(WorkoutDay).where(
                 WorkoutDay.program_id == program.id, WorkoutDay.day_of_week == day))
@@ -1088,6 +1115,7 @@ def apply_workout_structure_to_future(
             phase_end = program.selected_weeks
         phase_end = min(phase_end, program.selected_weeks)
 
+        # Track which future weeks receive exercises and which are skipped.
         applied, skipped = [], []
         for future_week in range(week + 1, phase_end + 1):
             target = database.scalar(select(WorkoutSession).options(
@@ -1309,6 +1337,7 @@ def save_individual_workout(
             )
         )
 
+        # Validate primary sets against the saved backend prescription.
         if program.template_id == "strength_12_week_v1" and workout_data.primary_session in ("A", "B", "C") and _prescription(week, workout_data.primary_session):
             if session is None:
                 raise HTTPException(
@@ -1426,6 +1455,8 @@ def save_individual_workout(
         return saved_session
 
 
+# Next-week progression
+# ---------------------
 def _populate_next_primary(database, program, session, week, day):
     """Update only untouched next-week primary sets; never alter logged workouts."""
     if program.template_id != "strength_12_week_v1" or week >= program.selected_weeks:
@@ -1454,6 +1485,7 @@ def _populate_next_primary(database, program, session, week, day):
     # Carry the performance-adjusted weight into the next phase, respecting its
     # intended intensity change. Avoid extrapolating a max attempt in week 12.
     next_weight = max(5, round(adjusted * upcoming[2] / current[2] / 5) * 5)
+    # Find the matching scheduled day for next week.
     next_day = database.scalar(select(WorkoutDay).where(
         WorkoutDay.program_id == program.id, WorkoutDay.day_of_week == day))
     if next_day is None or next_day.primary_session != letter:
@@ -1498,6 +1530,7 @@ def _populate_next_primary(database, program, session, week, day):
                                          exercise_order=0, is_primary=True)
         database.add(target_primary)
         database.flush()
+    # Generate the next workout’s warm-up and working sets.
     warmups = [(round(next_weight * factor / 5) * 5, reps)
                for factor, reps in ((.4, 8), (.6, 5), (.8, 3))]
     for index, (weight, reps) in enumerate(warmups + [(next_weight, upcoming[1])] * upcoming[0]):
@@ -1507,6 +1540,8 @@ def _populate_next_primary(database, program, session, week, day):
     return "applied"
 
 
+# Workout completion and reopening
+# --------------------------------
 # Finish a workout and preserve its exercise history.
 @app.post(
     "/programs/{program_id}/weeks/{week}/days/{day}/workout/complete",
@@ -1610,6 +1645,7 @@ def complete_individual_workout(
         session.status = "completed"
         session.completed_at = datetime.now(timezone.utc)
 
+        # Populate the next primary workout before saving completion.
         progression_status = _populate_next_primary(
             database, program, session, week, day)
         response.headers["X-Progression-Status"] = progression_status or "skipped"

@@ -21,6 +21,7 @@ export type WorkoutSet = {
   weightEdited?: boolean;
 };
 
+// Properties passed in from the workout screen.
 type Props = {
   exerciseName: string;
   isPrimary?: boolean;
@@ -32,6 +33,7 @@ type Props = {
   onSetsChange?: Dispatch<SetStateAction<WorkoutSet[]>>;
 };
 
+// Generate a unique ID for each new set during this app session.
 let nextSetId = 0;
 
 export function createSet(type: "warmup" | "working"): WorkoutSet {
@@ -58,6 +60,7 @@ export function createDefaultSets(isPrimary = false): WorkoutSet[] {
   ];
 }
 
+// Display and manage the sets for one exercise.
 export default function ExerciseSetLogger({
   exerciseName,
   isPrimary = false,
@@ -76,6 +79,7 @@ export default function ExerciseSetLogger({
   const isControlled =
     controlledSets !== undefined && onSetsChange !== undefined;
 
+  // Display warm-up sets before working sets.
   const rawSets = isControlled ? controlledSets : internalSets;
   const sets = [...rawSets.filter(s => s.type === "warmup"), ...rawSets.filter(s => s.type === "working")];
 
@@ -88,6 +92,7 @@ export default function ExerciseSetLogger({
     field: "weight" | "reps" | "rir",
     value: string
   ) {
+    // Keep prescribed working weights and reps locked unless failed reps need to be logged.
     if (lockPrimaryPrescription && isPrimary && field !== "rir") {
       const currentSet = sets.find(item => item.id === id);
       if (!currentSet || (currentSet.type !== "warmup" && !(field === "reps" && currentSet.rir === "-1"))) return;
@@ -111,6 +116,7 @@ export default function ExerciseSetLogger({
         // Undo only this set. Never rewind subsequent completed sets.
         return current.map(item => item.id === id ? { ...item, completed: false } : item);
       }
+      // Validate the entered weight, reps, and RIR before completing the set.
       const weight = Number(set.weight);
       const reps = Number(set.reps);
       const rir = Number(set.rir);
@@ -140,6 +146,7 @@ export default function ExerciseSetLogger({
     });
   }
 
+  // Add a set while keeping warm-ups first.
   function addSet(type: "warmup" | "working") {
     if (lockPrimaryPrescription && isPrimary && type === "working") return;
     setSets(current => {
@@ -148,6 +155,7 @@ export default function ExerciseSetLogger({
     });
   }
 
+  // Keep at least one set and protect prescribed primary working sets.
   function removeSet(id: string) {
     if (lockPrimaryPrescription && isPrimary && sets.find(s => s.id === id)?.type === "working") return;
     setSets((current) =>
@@ -157,6 +165,7 @@ export default function ExerciseSetLogger({
     );
   }
 
+  // Calculate workout volume using completed sets only.
   const completedSets = sets.filter((set) => set.completed);
 
   const totalVolume = completedSets.reduce(
@@ -188,6 +197,7 @@ export default function ExerciseSetLogger({
       </View>
 
       {sets.map((set, index) => {
+        // Number warm-up and working sets separately.
         const workingIndex =
           sets.slice(0, index + 1).filter(
             (item) => item.type === "working"
@@ -302,6 +312,7 @@ export default function ExerciseSetLogger({
   );
 }
 
+// Exercise logger styles.
 const styles = StyleSheet.create({
   container: {
     marginTop: 14,
@@ -369,12 +380,35 @@ const styles = StyleSheet.create({
   disabledInput: {
     backgroundColor: "#252525",
   },
-  rirControl: { alignItems: "center", justifyContent: "center" },
-  placeholder: { color: "#999999", fontSize: 12 },
-  modalBackdrop: { flex: 1, backgroundColor: "#00000099", justifyContent: "center", padding: 24 },
-  modalPanel: { backgroundColor: "#252525", borderRadius: 12, padding: 18, maxHeight: "80%" },
-  option: { paddingVertical: 12, alignItems: "center", borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "#444444" },
-  failedButton: { backgroundColor: "#a52a2a" },
+  rirControl: {
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  placeholder: {
+    color: "#999999",
+    fontSize: 12,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "#00000099",
+    justifyContent: "center",
+    padding: 24,
+  },
+  modalPanel: {
+    backgroundColor: "#252525",
+    borderRadius: 12,
+    padding: 18,
+    maxHeight: "80%",
+  },
+  option: {
+    paddingVertical: 12,
+    alignItems: "center",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#444444",
+  },
+  failedButton: {
+    backgroundColor: "#a52a2a",
+  },
   removeButton: {
     width: 19,
     alignItems: "center",
