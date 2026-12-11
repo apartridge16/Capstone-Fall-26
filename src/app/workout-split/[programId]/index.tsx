@@ -1,18 +1,14 @@
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { useCallback, useRef, useState } from "react";
-import DraggableFlatList, {
-  type RenderItemParams
-} from "react-native-draggable-flatlist";
 
 import {
   ActivityIndicator,
-  Alert, StyleSheet,
+  Alert, PanResponder, ScrollView, StyleSheet,
   Text,
   TouchableOpacity,
   View
 } from "react-native";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 import { API_URL } from "../../../constants/api";
 import { calendarProgramWeek, formatProgramDate, scheduledWorkoutDate } from "../../../utils/programCalendar";
@@ -41,6 +37,30 @@ export default function WorkoutSplitOverview() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  // All seven cards use the same height and spacing.
+  const rowHeight = 118;
+  const [dragState, setDragState] = useState<{ from: number; to: number; offset: number } | null>(null);
+  const dragRef = useRef<typeof dragState>(null);
+
+  // Keep the gesture callbacks current without replacing an active responder.
+  const dragHandlers = useRef({
+    begin: (index: number) => {},
+    move: (dy: number) => {},
+    end: (cancelled: boolean) => {},
+  });
+  const responders = useRef<ReturnType<typeof PanResponder.create>[]>([]);
+
+  if (responders.current.length === 0) {
+    responders.current = Array.from({ length: 7 }, (_, index) => PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => dragHandlers.current.begin(index),
+      onPanResponderMove: (_, gesture) => dragHandlers.current.move(gesture.dy),
+      onPanResponderRelease: () => dragHandlers.current.end(false),
+      onPanResponderTerminate: () => dragHandlers.current.end(true),
+      onPanResponderTerminationRequest: () => false,
+    }));
+  }
 
   // Keep track of the latest saved schedule and active save requests.
   const savedDaysRef = useRef<DraggableWorkoutDay[]>([]);
@@ -108,7 +128,9 @@ export default function WorkoutSplitOverview() {
                 : createDefaultSplit(program.lift);
 
             // Prepare the schedule with stable drag IDs.
-            const loadedDays = workoutDays.map((day, index) => ({
+            const loadedDays = [...workoutDays]
+              .sort((a, b) => a.day_of_week - b.day_of_week)
+              .map((day, index) => ({
               ...normalizeWorkoutDay(day, program.lift),
               dragId: `workout-${index}`,
             }));
@@ -328,6 +350,49 @@ export default function WorkoutSplitOverview() {
     }
   }
 
+  // Move cards visually without changing the scroll position or saved schedule.
+  dragHandlers.current = {
+    begin(index) {
+      if (saving || pendingSavesRef.current > 0 || dragRef.current) return;
+      const next = { from: index, to: index, offset: 0 };
+      dragRef.current = next;
+      setDragState(next);
+    },
+
+    move(dy) {
+      const current = dragRef.current;
+      if (!current) return;
+
+      const offset = Math.max(-current.from * rowHeight,
+        Math.min((days.length - 1 - current.from) * rowHeight, dy));
+      const to = Math.round(current.from + offset / rowHeight);
+      const next = { ...current, offset, to };
+      dragRef.current = next;
+      setDragState(next);
+    },
+
+    end(cancelled) {
+      const current = dragRef.current;
+      dragRef.current = null;
+      setDragState(null);
+      if (!current || cancelled || current.from === current.to) return;
+
+      const reordered = [...days];
+      const [moved] = reordered.splice(current.from, 1);
+      reordered.splice(current.to, 0, moved);
+      handleReorder(reordered);
+    },
+  };
+
+  function cardOffset(index: number) {
+    if (!dragState) return 0;
+    const { from, to, offset } = dragState;
+    if (index === from) return offset;
+    if (from < index && index <= to) return -rowHeight;
+    if (to <= index && index < from) return rowHeight;
+    return 0;
+  }
+
   // Display a loading indicator while fetching the schedule.
   if (loading) {
     return (
@@ -338,18 +403,14 @@ export default function WorkoutSplitOverview() {
   }
 
   return (
-    <GestureHandlerRootView style={styles.container}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.contentContainer}
+      scrollEnabled={dragState === null}
+      bounces={false}
+      removeClippedSubviews={false}
+    >
 
-      <DraggableFlatList<DraggableWorkoutDay>
-        data={days}
-        keyExtractor={(item: DraggableWorkoutDay) => item.dragId}
-        activationDistance={12}
-        onDragEnd={({ data }: { data: DraggableWorkoutDay[] }) =>
-          handleReorder(data)
-        }
-        contentContainerStyle={styles.contentContainer}
-        ListHeaderComponent={
-          <>
             <TouchableOpacity onPress={() => programId ? router.replace({ pathname: "/program/[id]", params: { id: String(programId) } }) : router.replace("/programs")}>
               <Text style={styles.backText}>‹ Back</Text>
             </TouchableOpacity>
@@ -361,7 +422,7 @@ export default function WorkoutSplitOverview() {
             </Text>
 
             <Text style={styles.description}>
-              Tap a workout to customize it, or press and hold the
+              Tap a workout to customize it, or drag the
               handle to rearrange your weekly schedule.
               Changes are saved automatically.
             </Text>
@@ -394,51 +455,47 @@ export default function WorkoutSplitOverview() {
             <Text style={styles.sectionTitle}>
               Your Weekly Schedule
             </Text>
-          </>
-        }
-        renderItem={({
-          item,
-          drag,
-          isActive,
-        }: RenderItemParams<DraggableWorkoutDay>) => (
+      <View>
+        {days.map((item, index) => {
+          const isActive = dragState?.from === index;
+          return (
           <View
+            key={item.dragId}
             style={[
               styles.dayCard,
+              { transform: [{ translateY: cardOffset(index) }], zIndex: isActive ? 10 : 0 },
               isActive && styles.draggingCard,
             ]}
           >
             <TouchableOpacity
               style={styles.dayInfo}
               onPress={() => handleEditDay(item.day_of_week)}
-              disabled={isActive}
+              disabled={dragState !== null}
             >
-              <Text style={styles.dayName}>
+              <Text style={styles.dayName} numberOfLines={1}>
                 {WEEKDAYS[item.day_of_week]}{startDate ? ` ${formatProgramDate(scheduledWorkoutDate(startDate, selectedWeek, item.day_of_week))}` : ""}
               </Text>
 
-              <Text style={styles.workoutName}>
+              <Text style={styles.workoutName} numberOfLines={1}>
                 {item.workout_name}
               </Text>
 
-              {item.primary_session !== null && (
-                <Text style={styles.primaryLabel}>
-                  Primary Session {item.primary_session}
-                </Text>
-              )}
+              {/* Reserve the same space on every card so dragging does not change row height. */}
+              <Text style={styles.primaryLabel} numberOfLines={1}>
+                {item.primary_session !== null
+                  ? `Primary Session ${item.primary_session}`
+                  : " "}
+              </Text>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.dragHandle}
-              onLongPress={drag}
-              delayLongPress={150}
-              disabled={isActive}
-            >
+            <View style={styles.dragHandle} {...responders.current[index].panHandlers}>
               <Text style={styles.dragIcon}>☰</Text>
-            </TouchableOpacity>
+            </View>
           </View>
-        )}
-        ListFooterComponent={
-          <>
+          );
+        })}
+      </View>
+
             {/* Warn the user when primary sessions are on consecutive days. */}
             {hasAdjacentPrimaryDays(days) && (
               <View style={styles.warningCard}>
@@ -453,7 +510,7 @@ export default function WorkoutSplitOverview() {
             <TouchableOpacity
               style={{ backgroundColor: "#3478f6", padding: 17, borderRadius: 12, alignItems: "center", marginTop: 22 }}
               onPress={() => void handleSaveSplit()}
-              disabled={saving || pendingSavesRef.current > 0}
+              disabled={dragState !== null || saving || pendingSavesRef.current > 0}
             >
               <Text style={{ color: "#fff", fontWeight: "bold", fontSize: 17 }}>
                 {saving || pendingSavesRef.current > 0 ? "Saving..." : "Save Program"}
@@ -474,10 +531,7 @@ export default function WorkoutSplitOverview() {
                 </Text>
               )}
             </View>
-          </>
-        }
-      />
-    </GestureHandlerRootView>
+    </ScrollView>
   );
 
 }
@@ -556,8 +610,12 @@ const styles = StyleSheet.create({
   },
 
   dayCard: {
+    // Keep the border and row dimensions unchanged during dragging.
+    borderWidth: 1,
+    borderColor: "transparent",
     backgroundColor: "#222222",
     padding: 18,
+    height: 108,
     borderRadius: 12,
     marginBottom: 10,
     flexDirection: "row",
@@ -627,7 +685,6 @@ const styles = StyleSheet.create({
   // Highlight the workout currently being dragged.
   draggingCard: {
     backgroundColor: "#303a50",
-    borderWidth: 1,
     borderColor: "#3478f6",
   },
 
